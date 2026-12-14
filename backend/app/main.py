@@ -1,6 +1,6 @@
 import logging
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
 from redis import Redis
 from sqlalchemy import text
@@ -10,35 +10,51 @@ from app.core.database import engine
 
 logging.basicConfig(level=settings.log_level.upper())
 
-app = FastAPI(title=settings.app_name, version='0.1.0', description='News monitoring and editorial analysis.')
+app = FastAPI(
+    title=settings.app_name,
+    version="0.1.0",
+    description="News monitoring and editorial analysis.",
+)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=['http://localhost:5173'],
+    allow_origins=["http://localhost:5173", "http://localhost:3000", "http://localhost:8080"],
     allow_credentials=True,
-    allow_methods=['*'],
-    allow_headers=['*'],
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
 
 
-@app.get('/health/live', tags=['health'])
+@app.get("/health/live", tags=["health"])
 def live():
-    return {'status': 'ok', 'service': 'daily-obstruction-api'}
+    """Liveness probe: the API process is responding."""
+    return {"status": "ok", "service": "daily-obstruction-api"}
 
 
-@app.get('/health/ready', tags=['health'])
+@app.get("/health/ready", tags=["health"])
 def ready():
-    checks = {'database': False, 'redis': False}
+    """Readiness probe: required backing services can be reached."""
+    checks = {"database": False, "redis": False}
     try:
         with engine.connect() as connection:
-            connection.execute(text('SELECT 1'))
-        checks['database'] = True
+            connection.execute(text("SELECT 1"))
+        checks["database"] = True
     except Exception:
-        logging.exception('Database readiness check failed')
+        logging.exception("Database readiness check failed")
+
     try:
-        client = Redis.from_url(settings.redis_url, socket_connect_timeout=2, socket_timeout=2)
-        checks['redis'] = bool(client.ping())
+        client = Redis.from_url(
+            settings.redis_url,
+            socket_connect_timeout=2,
+            socket_timeout=2,
+        )
+        checks["redis"] = bool(client.ping())
         client.close()
     except Exception:
-        logging.exception('Redis readiness check failed')
-    ok = all(checks.values())
-    return {'status': 'ok' if ok else 'degraded', 'checks': checks}
+        logging.exception("Redis readiness check failed")
+
+    if not all(checks.values()):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={"status": "degraded", "checks": checks},
+        )
+    return {"status": "ok", "checks": checks}

@@ -9,16 +9,50 @@ AI-assisted news monitoring and editorial analysis. The platform collects real-w
 - Distinguish repeated coverage from genuinely new developments.
 - Store dated assessments rather than overwriting history.
 - Attach sources and confidence to factual claims.
-- Treat uncertainty and missing information explicitly.
+- Treat missing information and uncertainty explicitly.
 - Clearly label AI-generated analysis and distinguish it from original reporting.
 
-## Planned stack
+## Stack
 
-- Python / FastAPI, SQLAlchemy 2 and Alembic
-- PostgreSQL
-- Redis
+- Python 3.12, FastAPI, SQLAlchemy 2 and Alembic
+- PostgreSQL 16
+- Redis 7
 - React, TypeScript and Vite
 - Docker Compose and Nginx
+
+## Run locally
+
+1. Install Docker Desktop with Docker Compose.
+2. Copy `.env.example` to `.env`.
+3. Change the example database password before exposing the service beyond localhost.
+4. Run `docker compose up --build`.
+5. Open `http://localhost:8080`.
+6. API liveness: `http://localhost:8080/api/health/live`.
+7. API readiness: `http://localhost:8080/api/health/ready`.
+
+The Compose stack exposes only Nginx. PostgreSQL and Redis remain on the internal Docker network.
+
+## Development checks
+
+Backend:
+
+```bash
+cd backend
+pip install -r requirements-dev.txt
+alembic upgrade head
+pytest -q
+```
+
+Frontend:
+
+```bash
+cd frontend
+npm install
+npm run typecheck
+npm run build
+```
+
+GitHub Actions runs the backend migration/tests and frontend checks on pull requests and pushes to `main`.
 
 ## Milestones
 
@@ -35,4 +69,4 @@ AI-assisted news monitoring and editorial analysis. The platform collects real-w
 11. Public newspaper
 12. Evaluation and optimisation
 
-M1 implementation is starting. See `docs/` for the product plan and architecture decisions.
+See `docs/PRODUCT_AND_TECHNICAL_PLAN.md`, `docs/ARCHITECTURE_DECISIONS.md` and `docs/M1_ACCEPTANCE.md`.
