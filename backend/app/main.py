@@ -5,6 +5,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from redis import Redis
 from sqlalchemy import text
 
+from app.api import router as sources_router
 from app.core.config import settings
 from app.core.database import engine
 
@@ -12,7 +13,7 @@ logging.basicConfig(level=settings.log_level.upper())
 
 app = FastAPI(
     title=settings.app_name,
-    version="0.1.0",
+    version="0.2.0",
     description="News monitoring and editorial analysis.",
 )
 app.add_middleware(
@@ -22,6 +23,7 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.include_router(sources_router)
 
 
 @app.get("/health/live", tags=["health"])
@@ -42,11 +44,7 @@ def ready():
         logging.exception("Database readiness check failed")
 
     try:
-        client = Redis.from_url(
-            settings.redis_url,
-            socket_connect_timeout=2,
-            socket_timeout=2,
-        )
+        client = Redis.from_url(settings.redis_url, socket_connect_timeout=2, socket_timeout=2)
         checks["redis"] = bool(client.ping())
         client.close()
     except Exception:

@@ -5,9 +5,10 @@ from sqlalchemy import engine_from_config, pool
 
 from app.core.config import settings
 from app.core.database import Base
+from app import models  # noqa: F401 - register model metadata for Alembic
 
 config = context.config
-config.set_main_option('sqlalchemy.url', settings.database_url)
+config.set_main_option("sqlalchemy.url", settings.database_url)
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
@@ -22,8 +23,8 @@ def run_migrations_offline():
 
 def run_migrations_online():
     connectable = engine_from_config(
-        {'sqlalchemy.url': settings.database_url},
-        prefix='sqlalchemy.',
+        {"sqlalchemy.url": settings.database_url},
+        prefix="sqlalchemy.",
         poolclass=pool.NullPool,
     )
     with connectable.connect() as connection:
