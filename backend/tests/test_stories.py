@@ -51,6 +51,10 @@ def test_story_lifecycle_preserves_source_attribution_and_revisions(client):
     linked = client.post(f"/stories/{story_id}/sources", json={"source_article_id": article_id, "usage_type": "attributes"})
     assert linked.status_code == 201
     assert linked.json()["source_url"] == "https://example.test/river-plan"
+    assert isinstance(linked.json()["added_at"], str)
+    revisions_after_source = client.get(f"/stories/{story_id}/revisions").json()
+    source_snapshot = revisions_after_source[0]["snapshot"]["source_references"][0]
+    assert source_snapshot["added_at"].endswith("+00:00")
     evidence_link = client.post(f"/stories/{story_id}/sources", json={"research_evidence_id": evidence_id, "usage_type": "supports"})
     assert evidence_link.status_code == 201
     assert evidence_link.json()["publisher"] == "Public authority"
