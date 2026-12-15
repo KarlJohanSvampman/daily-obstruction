@@ -424,7 +424,6 @@ function StoryWorkspace({tab}:{tab:string}) {
     finally{setBusy(false);}
   };
   const articleOptions=conflict?.articles||[];
-  const sourceValue=(s:StorySourceView)=>s.source_article_id?'article:'+s.source_article_id:'evidence:'+s.research_evidence_id;
   const canEdit=story?.status!=='published';
   if(loading&&!conflicts.length)return <section className="content"><div className="panel source-empty">Loading editorial desk…</div></section>;
   return <section className="content source-page story-workspace">
@@ -451,7 +450,7 @@ function StoryWorkspace({tab}:{tab:string}) {
                 <label>Standfirst / dek<textarea value={dek} maxLength={2000} onChange={e=>setDek(e.target.value)} placeholder="A concise summary that tells readers why this matters." disabled={!canEdit}/></label>
                 <label>Editorial angle<textarea value={angle} maxLength={12000} onChange={e=>setAngle(e.target.value)} placeholder="What is the central question? What context or evidence changes how this story should be understood?" disabled={!canEdit}/></label>
                 <label>Article body <span className="field-hint">Markdown supported · preserve attribution and uncertainty</span><textarea className="story-body-input" value={body} maxLength={100000} onChange={e=>setBody(e.target.value)} placeholder={'## What happened\\n\\nSet out verified facts and cite the reporting sources in the source register.\\n\\n## What is disputed\\n\\nAttribute claims to the people or institutions making them.\\n\\n## Why it matters\\n\\nExplain the wider consequences and what remains unknown.'} disabled={!canEdit}/></label>
-                <div className="story-editor-actions"><span>{story.updated_at?'Last saved '+new Date(story.updated_at).toLocaleString():'Unsaved draft'}</span><button className="primary-action" disabled={busy||!canEdit||headline.trim().length<5}><Check size={14}/> Save draft</button></div>
+                <div className="story-editor-actions"><span>{story.updated_at?'Last saved '+new Date(story.updated_at).toLocaleString():'Unsaved draft'}</span><button type="button" className="primary-action" disabled={busy||!canEdit||headline.trim().length<5} onClick={()=>void saveStory()}><Check size={14}/> Save draft</button></div>
               </>}
               {!canEdit&&<div className="story-locked">This story is published and locked. Create a separate draft to prepare a correction or update.</div>}
             </div>
