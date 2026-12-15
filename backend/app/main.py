@@ -5,17 +5,13 @@ from fastapi.middleware.cors import CORSMiddleware
 from redis import Redis
 from sqlalchemy import text
 
-from app.api import router as sources_router
+from app.api import router as sources_router, rules_router
 from app.core.config import settings
 from app.core.database import engine
 
 logging.basicConfig(level=settings.log_level.upper())
 
-app = FastAPI(
-    title=settings.app_name,
-    version="0.2.0",
-    description="News monitoring and editorial analysis.",
-)
+app = FastAPI(title=settings.app_name, version="0.3.0", description="News monitoring and editorial analysis.")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:5173", "http://localhost:3000", "http://localhost:8080"],
@@ -24,17 +20,16 @@ app.add_middleware(
     allow_headers=["*"],
 )
 app.include_router(sources_router)
+app.include_router(rules_router)
 
 
 @app.get("/health/live", tags=["health"])
 def live():
-    """Liveness probe: the API process is responding."""
     return {"status": "ok", "service": "daily-obstruction-api"}
 
 
 @app.get("/health/ready", tags=["health"])
 def ready():
-    """Readiness probe: required backing services can be reached."""
     checks = {"database": False, "redis": False}
     try:
         with engine.connect() as connection:
@@ -42,17 +37,12 @@ def ready():
         checks["database"] = True
     except Exception:
         logging.exception("Database readiness check failed")
-
     try:
         client = Redis.from_url(settings.redis_url, socket_connect_timeout=2, socket_timeout=2)
         checks["redis"] = bool(client.ping())
         client.close()
     except Exception:
         logging.exception("Redis readiness check failed")
-
     if not all(checks.values()):
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail={"status": "degraded", "checks": checks},
-        )
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail={"status": "degraded", "checks": checks})
     return {"status": "ok", "checks": checks}

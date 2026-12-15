@@ -1,5 +1,6 @@
 import hashlib
 import ipaddress
+import re
 import socket
 from datetime import datetime, timezone
 from urllib.parse import urlparse
@@ -7,14 +8,15 @@ from urllib.parse import urlparse
 import feedparser
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel, ConfigDict, Field, HttpUrl
+from pydantic import BaseModel, ConfigDict, Field, HttpUrl, model_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
-from app.models import Source, SourceArticle
+from app.models import FilteringRule, Source, SourceArticle
 
 router = APIRouter(prefix="/sources", tags=["sources"])
+rules_router = APIRouter(prefix="/filtering-rules", tags=["filtering"])
 
 
 class SourceCreate(BaseModel):
@@ -61,15 +63,65 @@ class RefreshOut(BaseModel):
     message: str | None = None
 
 
+class RuleCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    scope: str = "global"
+    source_id: int | None = None
+    action: str
+    match_type: str = "keyword"
+    field: str = "both"
+    value: str = Field(min_length=1, max_length=200)
+    enabled: bool = True
+
+    @model_validator(mode="after")
+    def validate_rule(self):
+        if self.scope not in {"global", "source"}:
+            raise ValueError("scope must be global or source")
+        if self.scope == "source" and self.source_id is None:
+            raise ValueError("source-specific rules require a source_id")
+        if self.scope == "global" and self.source_id is not None:
+            raise ValueError("global rules cannot have a source_id")
+        if self.action not in {"include", "exclude"}:
+            raise ValueError("action must be include or exclude")
+        if self.match_type not in {"keyword", "phrase"}:
+            raise ValueError("match_type must be keyword or phrase")
+        if self.field not in {"title", "summary", "both"}:
+            raise ValueError("field must be title, summary or both")
+        return self
+
+
+class RuleUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    scope: str | None = None
+    source_id: int | None = None
+    action: str | None = None
+    match_type: str | None = None
+    field: str | None = None
+    value: str | None = Field(default=None, min_length=1, max_length=200)
+    enabled: bool | None = None
+
+
+class RuleOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    name: str
+    scope: str
+    source_id: int | None
+    action: str
+    match_type: str
+    field: str
+    value: str
+    enabled: bool
+    created_at: datetime
+
+
 def _assert_public_feed_url(value: str) -> None:
     parsed = urlparse(value)
     if parsed.scheme not in {"http", "https"} or not parsed.hostname:
         raise HTTPException(422, "Feed URL must use HTTP or HTTPS")
     try:
         addresses = {item[4][0] for item in socket.getaddrinfo(parsed.hostname, parsed.port or (443 if parsed.scheme == "https" else 80))}
-        if not addresses:
-            raise ValueError("No DNS addresses")
-        if any(not ipaddress.ip_address(address).is_global for address in addresses):
+        if not addresses or any(not ipaddress.ip_address(address).is_global for address in addresses):
             raise ValueError("Non-public address")
     except (OSError, ValueError):
         raise HTTPException(422, "Feed URL must resolve to a public IP address")
@@ -80,6 +132,50 @@ def _source_or_404(db: Session, source_id: int) -> Source:
     if source is None:
         raise HTTPException(404, "Source not found")
     return source
+
+
+def _rule_or_404(db: Session, rule_id: int) -> FilteringRule:
+    rule = db.get(FilteringRule, rule_id)
+    if rule is None:
+        raise HTTPException(404, "Filtering rule not found")
+    return rule
+
+
+def _rule_matches(rule: FilteringRule, title: str, summary: str | None) -> bool:
+    haystacks = {
+        "title": title or "",
+        "summary": summary or "",
+        "both": f"{title or ''} {summary or ''}",
+    }
+    text = haystacks[rule.field].casefold()
+    needle = rule.value.casefold().strip()
+    if not needle:
+        return False
+    if rule.match_type == "phrase":
+        return needle in text
+    return re.search(r"(?<!\w)" + re.escape(needle) + r"(?!\w)", text) is not None
+
+
+def evaluate_article(title: str, summary: str | None, source_id: int, rules: list[FilteringRule]) -> tuple[str, list[str]]:
+    applicable = [r for r in rules if r.enabled and (r.scope == "global" or (r.scope == "source" and r.source_id == source_id))]
+    matched_excludes = [r for r in applicable if r.action == "exclude" and _rule_matches(r, title, summary)]
+    matched_includes = [r for r in applicable if r.action == "include" and _rule_matches(r, title, summary)]
+    reasons = [f"Excluded by rule '{r.name}' ({r.field} {r.match_type}: {r.value})." for r in matched_excludes]
+    if matched_excludes:
+        return "excluded", reasons
+    include_rules = [r for r in applicable if r.action == "include"]
+    if matched_includes:
+        return "included", [f"Matched include rule '{r.name}' ({r.field} {r.match_type}: {r.value})." for r in matched_includes]
+    if include_rules:
+        return "review", ["No include rule matched; retained for conflict discovery and manual review."]
+    return "included", ["No filtering rules apply; retained by default."]
+
+
+def _reevaluate_articles(db: Session) -> None:
+    rules = db.scalars(select(FilteringRule).where(FilteringRule.enabled.is_(True))).all()
+    articles = db.scalars(select(SourceArticle)).all()
+    for article in articles:
+        article.filter_status, article.filter_reasons = evaluate_article(article.title, article.summary, article.source_id, rules)
 
 
 @router.get("", response_model=list[SourceOut])
@@ -132,6 +228,7 @@ def refresh_source(source_id: int, db: Session = Depends(get_db)):
         parsed = feedparser.parse(response.content)
         if parsed.bozo and not parsed.entries:
             raise ValueError("The response could not be parsed as a valid RSS or Atom feed")
+        rules = db.scalars(select(FilteringRule).where(FilteringRule.enabled.is_(True))).all()
         added = skipped = 0
         for entry in parsed.entries[:500]:
             link = entry.get("link")
@@ -149,8 +246,9 @@ def refresh_source(source_id: int, db: Session = Depends(get_db)):
                 import calendar
                 published = datetime.fromtimestamp(calendar.timegm(parsed_date), tz=timezone.utc)
             summary = entry.get("summary") or entry.get("description")
-            raw = f"{title}\\n{summary or ''}\\n{link}".encode("utf-8")
-            db.add(SourceArticle(source_id=source.id, title=title[:1000], canonical_url=link[:2048], author=entry.get("author"), summary=summary, published_at=published, content_hash=hashlib.sha256(raw).hexdigest()))
+            filter_status, filter_reasons = evaluate_article(title, summary, source.id, rules)
+            raw = f"{title}\n{summary or ''}\n{link}".encode("utf-8")
+            db.add(SourceArticle(source_id=source.id, title=title[:1000], canonical_url=link[:2048], author=entry.get("author"), summary=summary, published_at=published, content_hash=hashlib.sha256(raw).hexdigest(), filter_status=filter_status, filter_reasons=filter_reasons))
             added += 1
         source.last_success_at = now
         source.last_error = None
@@ -170,4 +268,59 @@ def list_source_articles(source_id: int, limit: int = 50, db: Session = Depends(
     source = _source_or_404(db, source_id)
     limit = min(max(limit, 1), 200)
     articles = db.scalars(select(SourceArticle).where(SourceArticle.source_id == source.id).order_by(SourceArticle.published_at.desc().nullslast(), SourceArticle.id.desc()).limit(limit)).all()
-    return [{"id": item.id, "title": item.title, "url": item.canonical_url, "author": item.author, "summary": item.summary, "published_at": item.published_at, "fetched_at": item.fetched_at} for item in articles]
+    return [{"id": item.id, "title": item.title, "url": item.canonical_url, "author": item.author, "summary": item.summary, "published_at": item.published_at, "fetched_at": item.fetched_at, "filter_status": item.filter_status, "filter_reasons": item.filter_reasons} for item in articles]
+
+
+@rules_router.get("", response_model=list[RuleOut])
+def list_rules(db: Session = Depends(get_db)):
+    return db.scalars(select(FilteringRule).order_by(FilteringRule.scope, FilteringRule.action, FilteringRule.name)).all()
+
+
+@rules_router.post("", response_model=RuleOut, status_code=status.HTTP_201_CREATED)
+def create_rule(payload: RuleCreate, db: Session = Depends(get_db)):
+    if payload.source_id is not None:
+        _source_or_404(db, payload.source_id)
+    rule = FilteringRule(**payload.model_dump())
+    db.add(rule)
+    db.flush()
+    _reevaluate_articles(db)
+    db.commit()
+    db.refresh(rule)
+    return rule
+
+
+@rules_router.patch("/{rule_id}", response_model=RuleOut)
+def update_rule(rule_id: int, payload: RuleUpdate, db: Session = Depends(get_db)):
+    rule = _rule_or_404(db, rule_id)
+    updates = payload.model_dump(exclude_unset=True)
+    candidate = {**{key: getattr(rule, key) for key in ("scope", "source_id", "action", "match_type", "field")}, **updates}
+    if candidate["scope"] not in {"global", "source"} or candidate["action"] not in {"include", "exclude"} or candidate["match_type"] not in {"keyword", "phrase"} or candidate["field"] not in {"title", "summary", "both"}:
+        raise HTTPException(422, "Invalid filtering rule configuration")
+    if candidate["scope"] == "source":
+        if candidate["source_id"] is None:
+            raise HTTPException(422, "Source-specific rules require a source_id")
+        _source_or_404(db, candidate["source_id"])
+    elif candidate["source_id"] is not None:
+        raise HTTPException(422, "Global rules cannot have a source_id")
+    for key, value in updates.items():
+        setattr(rule, key, value)
+    _reevaluate_articles(db)
+    db.commit()
+    db.refresh(rule)
+    return rule
+
+
+@rules_router.delete("/{rule_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_rule(rule_id: int, db: Session = Depends(get_db)):
+    rule = _rule_or_404(db, rule_id)
+    db.delete(rule)
+    db.flush()
+    _reevaluate_articles(db)
+    db.commit()
+
+
+@rules_router.post("/reevaluate")
+def reevaluate_rules(db: Session = Depends(get_db)):
+    _reevaluate_articles(db)
+    db.commit()
+    return {"status": "ok", "message": "Stored articles have been re-evaluated."}

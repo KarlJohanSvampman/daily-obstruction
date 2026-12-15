@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, JSON
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
@@ -41,4 +41,21 @@ class SourceArticle(Base):
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     content_hash: Mapped[str | None] = mapped_column(String(64))
+    filter_status: Mapped[str] = mapped_column(String(20), default="review", nullable=False)
+    filter_reasons: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
     source: Mapped[Source] = relationship(back_populates="articles")
+
+
+class FilteringRule(Base):
+    __tablename__ = "filtering_rules"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    scope: Mapped[str] = mapped_column(String(12), default="global", nullable=False)
+    source_id: Mapped[int | None] = mapped_column(ForeignKey("sources.id", ondelete="CASCADE"), index=True)
+    action: Mapped[str] = mapped_column(String(12), nullable=False)
+    match_type: Mapped[str] = mapped_column(String(12), default="keyword", nullable=False)
+    field: Mapped[str] = mapped_column(String(12), default="both", nullable=False)
+    value: Mapped[str] = mapped_column(String(200), nullable=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
