@@ -59,3 +59,29 @@ class FilteringRule(Base):
     value: Mapped[str] = mapped_column(String(200), nullable=False)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class Conflict(Base):
+    __tablename__ = "conflicts"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    title: Mapped[str] = mapped_column(String(300), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(20), default="active", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+    article_links: Mapped[list["ConflictArticle"]] = relationship(back_populates="conflict", cascade="all, delete-orphan")
+
+
+class ConflictArticle(Base):
+    __tablename__ = "conflict_articles"
+    __table_args__ = (UniqueConstraint("conflict_id", "article_id", name="uq_conflict_article"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    conflict_id: Mapped[int] = mapped_column(ForeignKey("conflicts.id", ondelete="CASCADE"), nullable=False, index=True)
+    article_id: Mapped[int] = mapped_column(ForeignKey("source_articles.id", ondelete="CASCADE"), nullable=False, index=True)
+    match_method: Mapped[str] = mapped_column(String(20), default="manual", nullable=False)
+    match_score: Mapped[float | None] = mapped_column(nullable=True)
+    linked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    conflict: Mapped[Conflict] = relationship(back_populates="article_links")
+    article: Mapped[SourceArticle] = relationship(back_populates="conflict_links")

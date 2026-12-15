@@ -6,6 +6,7 @@ from redis import Redis
 from sqlalchemy import text
 
 from app.api import router as sources_router, rules_router
+from app.conflicts import router as conflicts_router
 from app.core.config import settings
 from app.core.database import engine
 
@@ -21,6 +22,7 @@ app.add_middleware(
 )
 app.include_router(sources_router)
 app.include_router(rules_router)
+app.include_router(conflicts_router)
 
 
 @app.get("/health/live", tags=["health"])
