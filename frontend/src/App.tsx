@@ -84,10 +84,15 @@ function FilteringRules() {
 
 type ConflictArticleView = {id:number;title:string;url:string;summary:string|null;published_at:string|null;source_id:number;source_name:string;match_method:string;match_score:number|null};
 type TrackedConflict = {id:number;title:string;description:string|null;status:'active'|'review'|'closed';created_at:string;updated_at:string;article_count:number;source_count:number;articles:ConflictArticleView[]};
+type CoverageRow = {conflict_id:number;title:string;status:string;window_days:number;article_count:number;source_count:number;undated_article_count:number;daily:{date:string;article_count:number}[];sources:{source_id:number;source_name:string;article_count:number}[]};
+type CoverageSummary = {window_days:number;total_article_count:number;total_source_count:number;conflict_count:number;conflicts:CoverageRow[]};
 type CandidateGroup = {lead_title:string;article_count:number;confidence:number;matching_terms:string[];articles:{id:number;title:string;url:string;summary:string|null;published_at:string|null;source_id:number;source_name:string}[]};
 function ConflictWorkspace({tab}:{tab:string}) {
   const [conflicts,setConflicts]=useState<TrackedConflict[]>([]);
   const [groups,setGroups]=useState<CandidateGroup[]>([]);
+  const [coverage,setCoverage]=useState<CoverageSummary|null>(null);
+  const [coverageDays,setCoverageDays]=useState(30);
+  const [coverageLoading,setCoverageLoading]=useState(false);
   const [loading,setLoading]=useState(true);
   const [busy,setBusy]=useState<number|null>(null);
   const [error,setError]=useState('');
@@ -95,9 +100,31 @@ function ConflictWorkspace({tab}:{tab:string}) {
   const [descriptions,setDescriptions]=useState<Record<number,string>>({});
   const load=async()=>{setLoading(true);try{const [cr,gr]=await Promise.all([fetch('/api/conflicts'),fetch('/api/conflicts/candidates')]);if(!cr.ok||!gr.ok)throw new Error('Could not load conflict data');setConflicts(await cr.json());const gd=await gr.json();setGroups(gd.groups||[]);setError('');}catch(e){setError(e instanceof Error?e.message:'Request failed');}finally{setLoading(false);}};
   useEffect(()=>{void load();},[]);
+  const loadCoverage=async()=>{setCoverageLoading(true);try{const r=await fetch('/api/conflicts/coverage/summary?days='+coverageDays);if(!r.ok)throw new Error('Could not load coverage data');setCoverage(await r.json());}catch(e){setError(e instanceof Error?e.message:'Coverage request failed');}finally{setCoverageLoading(false);}};
+  useEffect(()=>{if(tab==='Attention discrepancy'||tab==='Underreported')void loadCoverage();},[tab,coverageDays]);
   const create=async(group:CandidateGroup,index:number)=>{setBusy(index);try{const r=await fetch('/api/conflicts',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({title:(titles[index]||group.lead_title).trim(),description:descriptions[index]||'',article_ids:group.articles.map(a=>a.id)})});const data=await r.json();if(!r.ok)throw new Error(data.detail||'Could not create conflict');await load();}catch(e){setError(e instanceof Error?e.message:'Create failed');}finally{setBusy(null);}};
   const setStatus=async(id:number,status:string)=>{setBusy(id);try{const r=await fetch('/api/conflicts/'+id,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({status})});if(!r.ok)throw new Error('Could not update conflict');await load();}catch(e){setError(e instanceof Error?e.message:'Update failed');}finally{setBusy(null);}};
   const candidatesTab=tab==='Candidate groups';
+  const coverageTab=tab==='Attention discrepancy'||tab==='Underreported';
+  if(coverageTab){
+    const rows=[...(coverage?.conflicts||[])].sort((a,b)=>tab==='Underreported'?(a.article_count-b.article_count):(b.article_count-a.article_count));
+    const maxDaily=Math.max(1,...rows.flatMap(row=>row.daily.map(day=>day.article_count)));
+    return <section className="content source-page conflict-page">
+      <div className="heading"><div><div className="eyebrow">MONITORING <span>•</span> MEDIA ATTENTION</div><h1>{tab}</h1><p>{tab==='Attention discrepancy'?'Compare how much monitored coverage each tracked conflict receives.':'Find conflicts receiving relatively little coverage in the configured feeds.'}</p></div><button className="primary-action" onClick={()=>void loadCoverage()}><RefreshCw size={14}/> Refresh coverage</button></div>
+      <div className="coverage-controls">Measurement window <select value={coverageDays} onChange={e=>setCoverageDays(Number(e.target.value))}><option value={7}>Last 7 days</option><option value={30}>Last 30 days</option><option value={90}>Last 90 days</option><option value={365}>Last 365 days</option></select><span>Publication dates · UTC</span></div>
+      {coverageLoading&&!coverage?<div className="panel source-empty">Calculating monitored coverage…</div>:coverage&&<>
+        <div className="coverage-summary"><div><strong>{coverage.total_article_count}</strong><span>Articles in window</span></div><div><strong>{coverage.total_source_count}</strong><span>Distinct outlets represented</span></div><div><strong>{coverage.conflict_count}</strong><span>Tracked conflicts</span></div></div>
+        <div className="panel source-table-panel"><div className="panel-head"><div><h3>{tab==='Attention discrepancy'?'Coverage by conflict':'Lowest monitored coverage'}</h3><p>Articles and distinct outlets in the selected window</p></div></div>
+          {rows.length===0?<div className="source-empty"><b>No tracked conflicts yet</b><span>Confirm candidate groups to start measuring their coverage.</span></div>:rows.map(row=><div className="coverage-row" key={row.conflict_id}>
+            <div><h4>{row.title}</h4><small>#{row.conflict_id} · {row.status}{row.undated_article_count?' · '+row.undated_article_count+' undated articles excluded from trend':''}</small><div className="coverage-source-list">{row.sources.map(source=><span key={source.source_id}>{source.source_name} · {source.article_count}</span>)}</div></div>
+            <div className="coverage-number">{row.article_count}<small> articles</small></div><div className="coverage-number">{row.source_count}<small> outlets</small></div>
+            <div className="coverage-bars" title="Daily article counts">{row.daily.map(day=><i key={day.date} title={day.date+': '+day.article_count+' articles'} style={{height:Math.max(day.article_count?3:0,day.article_count/maxDaily*30)+'px'}}/>)}</div>
+          </div>)}
+        </div>
+        <p className="coverage-note">Coverage measures only the articles collected from your configured feeds. It is not a measure of real-world importance or newsworthiness. “Underreported” here means low observed coverage in this feed set—not a conclusion that a story deserves more attention. Undated articles are reported separately and excluded from the time trend.</p>
+      </>}
+    </section>;
+  }
   return <section className="content source-page conflict-page">
     <div className="heading"><div><div className="eyebrow">MONITORING <span>•</span> CONFLICT INTELLIGENCE</div><h1>{candidatesTab?'Candidate groups':'Tracked conflicts'}</h1><p>{candidatesTab?'Review article clusters that may describe the same underlying dispute. Nothing is merged without editorial confirmation.':'Follow disputes across publications, with every linked article retaining its original source and URL.'}</p></div><button className="primary-action" onClick={()=>void load()}><RefreshCw size={14}/> Refresh analysis</button></div>
     <div className="filter-guidance conflict-guidance"><b>Review-first matching</b><span>Groups are provisional suggestions based on shared topic terms in article titles and summaries. Matching terms and a similarity score are shown as evidence. Confirm, rename and describe each conflict before it enters the tracker.</span></div>
