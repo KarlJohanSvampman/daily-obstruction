@@ -86,3 +86,65 @@ class ConflictArticle(Base):
     linked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     conflict: Mapped[Conflict] = relationship(back_populates="article_links")
     article: Mapped[SourceArticle] = relationship(back_populates="conflict_links")
+
+
+class ConflictResearchProfile(Base):
+    __tablename__ = "conflict_research_profiles"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    conflict_id: Mapped[int] = mapped_column(ForeignKey("conflicts.id", ondelete="CASCADE"), unique=True, nullable=False, index=True)
+    overview: Mapped[str | None] = mapped_column(Text)
+    history: Mapped[str | None] = mapped_column(Text)
+    geographic_context: Mapped[str | None] = mapped_column(Text)
+    social_context: Mapped[str | None] = mapped_column(Text)
+    affected_population: Mapped[str | None] = mapped_column(Text)
+    open_questions: Mapped[str | None] = mapped_column(Text)
+    research_status: Mapped[str] = mapped_column(String(20), default="in_progress", nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+
+class ConflictParty(Base):
+    __tablename__ = "conflict_parties"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    conflict_id: Mapped[int] = mapped_column(ForeignKey("conflicts.id", ondelete="CASCADE"), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(250), nullable=False)
+    party_type: Mapped[str] = mapped_column(String(40), default="organisation", nullable=False)
+    role: Mapped[str | None] = mapped_column(Text)
+    position: Mapped[str | None] = mapped_column(Text)
+    interests: Mapped[str | None] = mapped_column(Text)
+    resources_and_constraints: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class ResearchEvidence(Base):
+    __tablename__ = "research_evidence"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    conflict_id: Mapped[int] = mapped_column(ForeignKey("conflicts.id", ondelete="CASCADE"), nullable=False, index=True)
+    category: Mapped[str] = mapped_column(String(40), default="background", nullable=False)
+    claim: Mapped[str] = mapped_column(Text, nullable=False)
+    source_title: Mapped[str] = mapped_column(String(500), nullable=False)
+    source_url: Mapped[str] = mapped_column(String(2048), nullable=False)
+    publisher: Mapped[str | None] = mapped_column(String(250))
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    reliability: Mapped[int] = mapped_column(Integer, default=3, nullable=False)
+    limitations: Mapped[str | None] = mapped_column(Text)
+    added_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class NewsworthinessAssessment(Base):
+    __tablename__ = "newsworthiness_assessments"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    conflict_id: Mapped[int] = mapped_column(ForeignKey("conflicts.id", ondelete="CASCADE"), nullable=False, index=True)
+    impact: Mapped[int] = mapped_column(Integer, nullable=False)
+    scale: Mapped[int] = mapped_column(Integer, nullable=False)
+    severity: Mapped[int] = mapped_column(Integer, nullable=False)
+    duration: Mapped[int] = mapped_column(Integer, nullable=False)
+    proximity: Mapped[int] = mapped_column(Integer, nullable=False)
+    public_interest: Mapped[int] = mapped_column(Integer, nullable=False)
+    evidence_quality: Mapped[int] = mapped_column(Integer, nullable=False)
+    score: Mapped[float] = mapped_column(nullable=False)
+    rationale: Mapped[str] = mapped_column(Text, nullable=False)
+    assessed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
