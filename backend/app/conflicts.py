@@ -1,7 +1,7 @@
 import math
 import re
 from collections import defaultdict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
@@ -225,3 +225,68 @@ def detach_article(conflict_id: int, article_id: int, db: Session = Depends(get_
     db.delete(link)
     conflict.updated_at = datetime.now(timezone.utc)
     db.commit()
+
+
+def _coverage_for_conflict(conflict: Conflict, days: int) -> dict:
+    """Aggregate monitored article coverage; this is not a newsworthiness score."""
+    now = datetime.now(timezone.utc)
+    start = now - timedelta(days=days - 1)
+    dated = []
+    undated = 0
+    for link in conflict.article_links:
+        published = link.article.published_at
+        if published is None:
+            undated += 1
+            continue
+        if published.tzinfo is None:
+            published = published.replace(tzinfo=timezone.utc)
+        else:
+            published = published.astimezone(timezone.utc)
+        if start <= published <= now:
+            dated.append((published, link.article))
+    daily_counts: dict[str, int] = defaultdict(int)
+    source_counts: dict[int, dict] = {}
+    for published, article in dated:
+        daily_counts[published.date().isoformat()] += 1
+        entry = source_counts.setdefault(article.source_id, {"source_id": article.source_id, "source_name": article.source.name, "article_count": 0})
+        entry["article_count"] += 1
+    daily = []
+    for offset in range(days):
+        day = (start.date() + timedelta(days=offset)).isoformat()
+        daily.append({"date": day, "article_count": daily_counts[day]})
+    return {
+        "conflict_id": conflict.id, "title": conflict.title, "status": conflict.status,
+        "window_days": days, "article_count": len(dated), "source_count": len(source_counts),
+        "undated_article_count": undated, "daily": daily,
+        "sources": sorted(source_counts.values(), key=lambda item: item["article_count"], reverse=True),
+    }
+
+
+@router.get("/coverage/summary")
+def coverage_summary(days: int = 30, db: Session = Depends(get_db)):
+    """Return monitored-media attention by conflict for a rolling UTC window."""
+    if days not in {7, 30, 90, 365}:
+        raise HTTPException(422, "days must be one of 7, 30, 90 or 365")
+    conflicts = db.scalars(
+        select(Conflict).options(
+            selectinload(Conflict.article_links)
+            .selectinload(ConflictArticle.article)
+            .selectinload(SourceArticle.source)
+        ).order_by(Conflict.updated_at.desc())
+    ).all()
+    rows = [_coverage_for_conflict(conflict, days) for conflict in conflicts]
+    rows.sort(key=lambda row: (row["article_count"], row["source_count"]), reverse=True)
+    return {
+        "window_days": days,
+        "total_article_count": sum(row["article_count"] for row in rows),
+        "total_source_count": len({source["source_id"] for row in rows for source in row["sources"]}),
+        "conflict_count": len(rows),
+        "conflicts": rows,
+    }
+
+
+@router.get("/{conflict_id}/coverage")
+def conflict_coverage(conflict_id: int, days: int = 30, db: Session = Depends(get_db)):
+    if days not in {7, 30, 90, 365}:
+        raise HTTPException(422, "days must be one of 7, 30, 90 or 365")
+    return _coverage_for_conflict(_get_conflict(db, conflict_id), days)
