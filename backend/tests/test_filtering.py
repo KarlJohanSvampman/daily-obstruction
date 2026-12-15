@@ -5,7 +5,8 @@ from app.api import evaluate_article
 
 def rule(action, value, **kwargs):
     return SimpleNamespace(
-        id=1, name=f"{action} {value}", action=action, value=value,
+        id=1, name=f"{action} {value}", scope=kwargs.get("scope", "global"),
+        source_id=kwargs.get("source_id"), action=action, value=value,
         match_type=kwargs.get("match_type", "keyword"),
         field=kwargs.get("field", "both"), enabled=True,
     )
@@ -43,3 +44,10 @@ def test_title_only_rule_does_not_match_summary():
         rule("include", "election", field="title")
     ])
     assert status == "review"
+
+
+def test_source_specific_rule_only_applies_to_its_source():
+    status, _ = evaluate_article("Local election", "", 2, [
+        rule("include", "election", scope="source", source_id=1)
+    ])
+    assert status == "included"
