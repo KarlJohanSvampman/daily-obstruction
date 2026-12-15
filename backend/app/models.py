@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, JSON
+from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, JSON
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
@@ -148,3 +148,52 @@ class NewsworthinessAssessment(Base):
     score: Mapped[float] = mapped_column(nullable=False)
     rationale: Mapped[str] = mapped_column(Text, nullable=False)
     assessed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class Story(Base):
+    __tablename__ = "stories"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    conflict_id: Mapped[int] = mapped_column(ForeignKey("conflicts.id", ondelete="CASCADE"), nullable=False, index=True)
+    headline: Mapped[str] = mapped_column(String(500), nullable=False)
+    dek: Mapped[str | None] = mapped_column(Text)
+    editorial_angle: Mapped[str | None] = mapped_column(Text)
+    body_markdown: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default="draft", nullable=False, index=True)
+    author_name: Mapped[str | None] = mapped_column(String(200))
+    reviewer_name: Mapped[str | None] = mapped_column(String(200))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+    submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class StorySource(Base):
+    __tablename__ = "story_sources"
+    __table_args__ = (CheckConstraint(
+        "(source_article_id IS NOT NULL AND research_evidence_id IS NULL) OR "
+        "(source_article_id IS NULL AND research_evidence_id IS NOT NULL)",
+        name="ck_story_source_exactly_one_reference",
+    ),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    story_id: Mapped[int] = mapped_column(ForeignKey("stories.id", ondelete="CASCADE"), nullable=False, index=True)
+    source_article_id: Mapped[int | None] = mapped_column(ForeignKey("source_articles.id", ondelete="SET NULL"))
+    research_evidence_id: Mapped[int | None] = mapped_column(ForeignKey("research_evidence.id", ondelete="SET NULL"))
+    source_label: Mapped[str] = mapped_column(String(500), nullable=False)
+    source_url: Mapped[str] = mapped_column(String(2048), nullable=False)
+    publisher: Mapped[str | None] = mapped_column(String(250))
+    usage_type: Mapped[str] = mapped_column(String(20), default="context", nullable=False)
+    note: Mapped[str | None] = mapped_column(Text)
+    added_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class StoryRevision(Base):
+    __tablename__ = "story_revisions"
+    __table_args__ = (UniqueConstraint("story_id", "revision_number", name="uq_story_revision_number"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    story_id: Mapped[int] = mapped_column(ForeignKey("stories.id", ondelete="CASCADE"), nullable=False, index=True)
+    revision_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    snapshot: Mapped[dict] = mapped_column(JSON, nullable=False)
+    changed_by: Mapped[str | None] = mapped_column(String(200))
+    change_note: Mapped[str | None] = mapped_column(String(1000))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
