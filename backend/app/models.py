@@ -44,6 +44,7 @@ class SourceArticle(Base):
     filter_status: Mapped[str] = mapped_column(String(20), default="review", nullable=False)
     filter_reasons: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
     source: Mapped[Source] = relationship(back_populates="articles")
+    conflict_links: Mapped[list["ConflictArticle"]] = relationship(back_populates="article", cascade="all, delete-orphan")
 
 
 class FilteringRule(Base):

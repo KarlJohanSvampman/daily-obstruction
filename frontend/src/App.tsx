@@ -6,7 +6,7 @@ type Article = { id:number; title:string; url:string; summary:string|null; publi
 const nav = [
   { label: 'Dashboard', icon: LayoutDashboard, subs: ['Overview', 'Pipeline activity'] },
   { label: 'Sources', icon: Rss, subs: ['All sources', 'Feed health', 'Filtering rules'] },
-  { label: 'Conflicts', icon: ShieldAlert, subs: ['All conflicts', 'Attention discrepancy', 'Underreported'] },
+  { label: 'Conflicts', icon: ShieldAlert, subs: ['All conflicts', 'Candidate groups', 'Attention discrepancy', 'Underreported'] },
   { label: 'Research', icon: Globe2, subs: ['Research queue', 'Statistics', 'Historical context'] },
   { label: 'Editorial', icon: FileText, subs: ['Review queue', 'Assessments', 'Instructions'] },
   { label: 'Publications', icon: Newspaper, subs: ['Articles', 'Daily editions', 'Weekly editions'] },
@@ -81,6 +81,46 @@ function FilteringRules() {
   </section>;
 }
 
+
+type ConflictArticleView = {id:number;title:string;url:string;summary:string|null;published_at:string|null;source_id:number;source_name:string;match_method:string;match_score:number|null};
+type TrackedConflict = {id:number;title:string;description:string|null;status:'active'|'review'|'closed';created_at:string;updated_at:string;article_count:number;source_count:number;articles:ConflictArticleView[]};
+type CandidateGroup = {lead_title:string;article_count:number;confidence:number;matching_terms:string[];articles:{id:number;title:string;url:string;summary:string|null;published_at:string|null;source_id:number;source_name:string}[]};
+function ConflictWorkspace({tab}:{tab:string}) {
+  const [conflicts,setConflicts]=useState<TrackedConflict[]>([]);
+  const [groups,setGroups]=useState<CandidateGroup[]>([]);
+  const [loading,setLoading]=useState(true);
+  const [busy,setBusy]=useState<number|null>(null);
+  const [error,setError]=useState('');
+  const [titles,setTitles]=useState<Record<number,string>>({});
+  const [descriptions,setDescriptions]=useState<Record<number,string>>({});
+  const load=async()=>{setLoading(true);try{const [cr,gr]=await Promise.all([fetch('/api/conflicts'),fetch('/api/conflicts/candidates')]);if(!cr.ok||!gr.ok)throw new Error('Could not load conflict data');setConflicts(await cr.json());const gd=await gr.json();setGroups(gd.groups||[]);setError('');}catch(e){setError(e instanceof Error?e.message:'Request failed');}finally{setLoading(false);}};
+  useEffect(()=>{void load();},[]);
+  const create=async(group:CandidateGroup,index:number)=>{setBusy(index);try{const r=await fetch('/api/conflicts',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({title:(titles[index]||group.lead_title).trim(),description:descriptions[index]||'',article_ids:group.articles.map(a=>a.id)})});const data=await r.json();if(!r.ok)throw new Error(data.detail||'Could not create conflict');await load();}catch(e){setError(e instanceof Error?e.message:'Create failed');}finally{setBusy(null);}};
+  const setStatus=async(id:number,status:string)=>{setBusy(id);try{const r=await fetch('/api/conflicts/'+id,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({status})});if(!r.ok)throw new Error('Could not update conflict');await load();}catch(e){setError(e instanceof Error?e.message:'Update failed');}finally{setBusy(null);}};
+  const candidatesTab=tab==='Candidate groups';
+  return <section className="content source-page conflict-page">
+    <div className="heading"><div><div className="eyebrow">MONITORING <span>•</span> CONFLICT INTELLIGENCE</div><h1>{candidatesTab?'Candidate groups':'Tracked conflicts'}</h1><p>{candidatesTab?'Review article clusters that may describe the same underlying dispute. Nothing is merged without editorial confirmation.':'Follow disputes across publications, with every linked article retaining its original source and URL.'}</p></div><button className="primary-action" onClick={()=>void load()}><RefreshCw size={14}/> Refresh analysis</button></div>
+    <div className="filter-guidance conflict-guidance"><b>Review-first matching</b><span>Groups are provisional suggestions based on shared topic terms in article titles and summaries. Matching terms and a similarity score are shown as evidence. Confirm, rename and describe each conflict before it enters the tracker.</span></div>
+    {error&&<div className="source-error"><span>{error}</span><button onClick={()=>setError('')}><X size={14}/></button></div>}
+    {loading?<div className="panel source-empty">Analysing collected articles…</div>:candidatesTab?<div className="candidate-list">
+      <div className="panel-head candidate-summary"><div><h3>{groups.length} candidate groups</h3><p>Unassigned articles considered · excluded articles are omitted</p></div><span className="period">EDITOR REVIEW REQUIRED</span></div>
+      {groups.length===0?<div className="panel source-empty"><b>No candidate groups found</b><span>Collect more articles from multiple sources or broaden feed coverage. Articles are not automatically merged.</span></div>:groups.map((group,index)=><div className="panel candidate-card" key={group.articles.map(a=>a.id).join('-')}>
+        <div className="candidate-head"><div><span className="candidate-label">POTENTIAL SHARED DISPUTE</span><h3>{group.article_count} related articles</h3></div><span className="candidate-score">{Math.round(group.confidence*100)}% term similarity</span></div>
+        <div className="matching-terms"><span>Shared terms</span>{group.matching_terms.map(term=><b key={term}>{term}</b>)}</div>
+        <div className="candidate-articles">{group.articles.map(article=><div className="candidate-article" key={article.id}><div><a href={article.url} target="_blank" rel="noreferrer">{article.title}</a><small>{article.source_name} · {article.published_at?new Date(article.published_at).toLocaleDateString():'Date unavailable'}</small></div></div>)}</div>
+        <div className="candidate-create"><label>Conflict title<input value={titles[index]??group.lead_title} onChange={e=>setTitles(old=>({...old,[index]:e.target.value}))}/></label><label>Context / description<textarea rows={2} value={descriptions[index]||''} onChange={e=>setDescriptions(old=>({...old,[index]:e.target.value}))} placeholder="What is the underlying dispute? Add a short neutral description."/></label><div className="form-actions"><span>All {group.article_count} articles will be linked; you can refine the group later.</span><button className="primary-action" disabled={busy!==null||!(titles[index]??group.lead_title).trim()} onClick={()=>void create(group,index)}>{busy===index?'Creating…':'Confirm and track conflict'}</button></div></div>
+      </div>)}
+    </div>:<div className="conflict-list">
+      <div className="panel-head"><div><h3>{conflicts.length} tracked conflicts</h3><p>Each article belongs to at most one tracked conflict.</p></div><button onClick={()=>void load()}><RefreshCw size={13}/> Refresh</button></div>
+      {conflicts.length===0?<div className="panel source-empty"><b>No conflicts tracked yet</b><span>Review Candidate groups to confirm the first shared disputes.</span></div>:conflicts.map(conflict=><div className="panel tracked-conflict" key={conflict.id}>
+        <div className="tracked-head"><div><span className="candidate-label">CONFLICT #{conflict.id}</span><h3>{conflict.title}</h3>{conflict.description&&<p>{conflict.description}</p>}</div><select value={conflict.status} disabled={busy===conflict.id} onChange={e=>void setStatus(conflict.id,e.target.value)}><option value="active">Active</option><option value="review">Under review</option><option value="closed">Closed</option></select></div>
+        <div className="tracked-stats"><span><b>{conflict.article_count}</b> articles</span><span><b>{conflict.source_count}</b> sources</span><span>Updated {new Date(conflict.updated_at).toLocaleDateString()}</span></div>
+        <div className="candidate-articles">{conflict.articles.map(article=><div className="candidate-article" key={article.id}><div><a href={article.url} target="_blank" rel="noreferrer">{article.title}</a><small>{article.source_name} · {article.published_at?new Date(article.published_at).toLocaleDateString():'Date unavailable'}</small></div></div>)}</div>
+      </div>)}
+    </div>}
+  </section>;
+}
+
 export default function App() {
   const [active, setActive] = useState('Dashboard');
   const [sub, setSub] = useState('Overview');
@@ -103,7 +143,7 @@ export default function App() {
     <main>
       <header className="topbar"><div className="crumb">Workspace <span>/</span> {active} <span>/</span> <b>{sub}</b></div><div className="tools"><div className="search"><Search size={15}/><input value={query} onChange={e=>setQuery(e.target.value)} placeholder="Search conflicts, sources..."/></div><span className="badge">DEVELOPMENT</span></div></header>
       <nav className="subnav">{(current?.subs??['General','Preferences']).map(item=><button key={item} className={sub===item?'current':''} onClick={()=>setSub(item)}>{item}</button>)}</nav>
-      {active==='Sources'?(sub==='Filtering rules'?<FilteringRules/>:<SourceManager tab={sub}/>):<section className="content">
+      {active==='Sources'?(sub==='Filtering rules'?<FilteringRules/>:<SourceManager tab={sub}/>):active==='Conflicts'?<ConflictWorkspace tab={sub}/>:<section className="content">
         <div className="heading"><div><div className="eyebrow">MONITORING WORKSPACE <span>•</span> EDITORIAL DESK</div><h1>{active==='Dashboard'?'Good evening.':active}</h1><p>{'Manage '+active.toLowerCase()+' across The Daily Obstruction.'}</p></div><button className="pipeline"><Activity size={15}/> Pipeline status <i/> Initialising</button></div>
         <div className="notice"><Sparkles size={18}/><div><b>Your editorial intelligence workspace</b><p>The monitoring pipeline is being built in stages. Sources can now be connected and their feeds collected automatically.</p></div><button onClick={()=>{setActive('Sources');setSub('All sources')}}>Manage sources <ArrowUpRight size={14}/></button></div>
         <div className="section-head"><div><h2>Monitoring overview</h2><p>Live metrics will appear as ingestion and analysis are enabled.</p></div><span className="period">TODAY <ChevronDown size={13}/></span></div>
