@@ -1,0 +1,227 @@
+import math
+import re
+from collections import defaultdict
+from datetime import datetime, timezone
+
+from fastapi import APIRouter, Depends, HTTPException, status
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.orm import Session, selectinload
+
+from app.core.database import get_db
+from app.models import Conflict, ConflictArticle, Source, SourceArticle
+
+router = APIRouter(prefix="/conflicts", tags=["conflicts"])
+
+_STOP_WORDS = {
+    "about", "after", "again", "against", "amid", "among", "also", "and", "are",
+    "been", "before", "being", "between", "breaking", "from", "have", "into",
+    "just", "more", "most", "over", "said", "says", "that", "their", "there",
+    "these", "they", "this", "those", "through", "under", "update", "with",
+    "will", "would", "could", "should", "what", "when", "where", "which",
+    "while", "who", "whose", "why", "after", "latest", "report", "reports",
+    "according", "official", "officials", "new", "news", "live", "video",
+}
+
+
+class ConflictCreate(BaseModel):
+    title: str = Field(min_length=3, max_length=300)
+    description: str | None = Field(default=None, max_length=5000)
+    article_ids: list[int] = Field(default_factory=list, max_length=100)
+
+
+class ConflictUpdate(BaseModel):
+    title: str | None = Field(default=None, min_length=3, max_length=300)
+    description: str | None = Field(default=None, max_length=5000)
+    status: str | None = None
+
+
+def _tokens(article: dict) -> set[str]:
+    text = f"{article.get('title') or ''} {(article.get('summary') or '')[:320]}".casefold()
+    return {
+        token for token in re.findall(r"[a-z0-9][a-z0-9'-]{2,}", text)
+        if token not in _STOP_WORDS and not token.isdigit()
+    }
+
+
+def build_candidate_groups(articles: list[dict], threshold: float = 0.30) -> list[dict]:
+    """Build transparent, provisional groups using shared article topic terms."""
+    if len(articles) < 2:
+        return []
+    token_sets = [_tokens(article) for article in articles]
+    parents = list(range(len(articles)))
+
+    def find(index: int) -> int:
+        while parents[index] != index:
+            parents[index] = parents[parents[index]]
+            index = parents[index]
+        return index
+
+    def union(left: int, right: int) -> None:
+        a, b = find(left), find(right)
+        if a != b:
+            parents[b] = a
+
+    edges: dict[tuple[int, int], tuple[float, set[str]]] = {}
+    for left in range(len(articles)):
+        if not token_sets[left]:
+            continue
+        for right in range(left + 1, len(articles)):
+            shared = token_sets[left] & token_sets[right]
+            if len(shared) < 2:
+                continue
+            score = len(shared) / math.sqrt(len(token_sets[left]) * len(token_sets[right]))
+            if score >= threshold:
+                edges[(left, right)] = (score, shared)
+                union(left, right)
+
+    components: dict[int, list[int]] = defaultdict(list)
+    for index in range(len(articles)):
+        components[find(index)].append(index)
+
+    groups = []
+    for indices in components.values():
+        if len(indices) < 2:
+            continue
+        group_edges = [value for (left, right), value in edges.items() if left in indices and right in indices]
+        if not group_edges:
+            continue
+        terms = sorted(set().union(*(shared for _, shared in group_edges)))[:8]
+        groups.append({
+            "lead_title": articles[indices[0]]["title"],
+            "article_count": len(indices),
+            "confidence": round(max(score for score, _ in group_edges), 3),
+            "matching_terms": terms,
+            "articles": [articles[index] for index in indices],
+        })
+    groups.sort(key=lambda group: (group["article_count"], group["confidence"]), reverse=True)
+    return groups
+
+
+def _conflict_out(conflict: Conflict) -> dict:
+    links = sorted(conflict.article_links, key=lambda link: link.linked_at, reverse=True)
+    return {
+        "id": conflict.id,
+        "title": conflict.title,
+        "description": conflict.description,
+        "status": conflict.status,
+        "created_at": conflict.created_at,
+        "updated_at": conflict.updated_at,
+        "article_count": len(links),
+        "source_count": len({link.article.source_id for link in links}),
+        "articles": [{
+            "id": link.article.id,
+            "title": link.article.title,
+            "url": link.article.canonical_url,
+            "summary": link.article.summary,
+            "published_at": link.article.published_at,
+            "source_id": link.article.source_id,
+            "source_name": link.article.source.name,
+            "match_method": link.match_method,
+            "match_score": link.match_score,
+        } for link in links],
+    }
+
+
+def _get_conflict(db: Session, conflict_id: int) -> Conflict:
+    conflict = db.scalar(
+        select(Conflict).where(Conflict.id == conflict_id).options(
+            selectinload(Conflict.article_links)
+            .selectinload(ConflictArticle.article)
+            .selectinload(SourceArticle.source)
+        )
+    )
+    if conflict is None:
+        raise HTTPException(404, "Conflict not found")
+    return conflict
+
+
+@router.get("/candidates")
+def candidate_groups(limit: int = 250, db: Session = Depends(get_db)):
+    limit = min(max(limit, 2), 500)
+    rows = db.execute(
+        select(SourceArticle, Source.name)
+        .join(Source, Source.id == SourceArticle.source_id)
+        .where(SourceArticle.filter_status != "excluded", ~SourceArticle.conflict_links.any())
+        .order_by(SourceArticle.published_at.desc().nullslast(), SourceArticle.id.desc())
+        .limit(limit)
+    ).all()
+    articles = [{
+        "id": article.id,
+        "title": article.title,
+        "url": article.canonical_url,
+        "summary": article.summary,
+        "published_at": article.published_at,
+        "source_id": article.source_id,
+        "source_name": source_name,
+    } for article, source_name in rows]
+    return {"scanned_articles": len(articles), "groups": build_candidate_groups(articles)}
+
+
+@router.get("")
+def list_conflicts(db: Session = Depends(get_db)):
+    conflicts = db.scalars(
+        select(Conflict).options(
+            selectinload(Conflict.article_links)
+            .selectinload(ConflictArticle.article)
+            .selectinload(SourceArticle.source)
+        ).order_by(Conflict.updated_at.desc())
+    ).all()
+    return [_conflict_out(conflict) for conflict in conflicts]
+
+
+@router.post("", status_code=status.HTTP_201_CREATED)
+def create_conflict(payload: ConflictCreate, db: Session = Depends(get_db)):
+    article_ids = list(dict.fromkeys(payload.article_ids))
+    articles = db.scalars(select(SourceArticle).where(SourceArticle.id.in_(article_ids))).all() if article_ids else []
+    if len(articles) != len(article_ids):
+        raise HTTPException(404, "One or more selected articles were not found")
+    if any(article.conflict_links for article in articles):
+        raise HTTPException(409, "One or more selected articles already belong to a tracked conflict")
+    conflict = Conflict(title=payload.title.strip(), description=payload.description, status="active")
+    db.add(conflict)
+    db.flush()
+    for article in articles:
+        db.add(ConflictArticle(conflict_id=conflict.id, article_id=article.id, match_method="editor_confirmed"))
+    db.commit()
+    return _conflict_out(_get_conflict(db, conflict.id))
+
+
+@router.patch("/{conflict_id}")
+def update_conflict(conflict_id: int, payload: ConflictUpdate, db: Session = Depends(get_db)):
+    conflict = _get_conflict(db, conflict_id)
+    updates = payload.model_dump(exclude_unset=True)
+    if "status" in updates and updates["status"] not in {"active", "review", "closed"}:
+        raise HTTPException(422, "Status must be active, review or closed")
+    for key, value in updates.items():
+        setattr(conflict, key, value.strip() if key == "title" and value else value)
+    conflict.updated_at = datetime.now(timezone.utc)
+    db.commit()
+    return _conflict_out(_get_conflict(db, conflict_id))
+
+
+@router.post("/{conflict_id}/articles/{article_id}", status_code=status.HTTP_201_CREATED)
+def attach_article(conflict_id: int, article_id: int, db: Session = Depends(get_db)):
+    conflict = _get_conflict(db, conflict_id)
+    article = db.get(SourceArticle, article_id)
+    if article is None:
+        raise HTTPException(404, "Article not found")
+    if any(link.article_id == article_id for link in conflict.article_links):
+        return _conflict_out(conflict)
+    if article.conflict_links:
+        raise HTTPException(409, "Article is already linked to a tracked conflict; detach it first")
+    db.add(ConflictArticle(conflict_id=conflict_id, article_id=article_id, match_method="editor_confirmed"))
+    conflict.updated_at = datetime.now(timezone.utc)
+    db.commit()
+    return _conflict_out(_get_conflict(db, conflict_id))
+
+
+@router.delete("/{conflict_id}/articles/{article_id}", status_code=status.HTTP_204_NO_CONTENT)
+def detach_article(conflict_id: int, article_id: int, db: Session = Depends(get_db)):
+    conflict = _get_conflict(db, conflict_id)
+    link = next((item for item in conflict.article_links if item.article_id == article_id), None)
+    if link is None:
+        raise HTTPException(404, "Article is not linked to this conflict")
+    db.delete(link)
+    conflict.updated_at = datetime.now(timezone.utc)
+    db.commit()
