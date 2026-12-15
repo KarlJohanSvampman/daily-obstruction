@@ -10,6 +10,7 @@ from app.conflicts import router as conflicts_router
 from app.research import router as research_router
 from app.editorial import router as editorial_router
 from app.stories import router as stories_router
+from app.editions import router as editions_router
 from app.core.config import settings
 from app.core.database import engine
 
@@ -29,6 +30,7 @@ app.include_router(conflicts_router)
 app.include_router(research_router)
 app.include_router(editorial_router)
 app.include_router(stories_router)
+app.include_router(editions_router)
 
 
 @app.get("/health/live", tags=["health"])
