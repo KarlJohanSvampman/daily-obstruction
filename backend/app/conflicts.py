@@ -176,6 +176,8 @@ def create_conflict(payload: ConflictCreate, db: Session = Depends(get_db)):
     articles = db.scalars(select(SourceArticle).where(SourceArticle.id.in_(article_ids))).all() if article_ids else []
     if len(articles) != len(article_ids):
         raise HTTPException(404, "One or more selected articles were not found")
+    if any(article.conflict_links for article in articles):
+        raise HTTPException(409, "One or more selected articles already belong to a tracked conflict")
     conflict = Conflict(title=payload.title.strip(), description=payload.description, status="active")
     db.add(conflict)
     db.flush()

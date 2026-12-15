@@ -31,7 +31,7 @@ def upgrade() -> None:
         sa.Column("match_method", sa.String(20), nullable=False, server_default="manual"),
         sa.Column("match_score", sa.Float(), nullable=True),
         sa.Column("linked_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
-        sa.UniqueConstraint("conflict_id", "article_id", name="uq_conflict_article"),
+        sa.UniqueConstraint("article_id", name="uq_conflict_article_single_conflict"),
     )
     op.create_index("ix_conflict_articles_conflict_id", "conflict_articles", ["conflict_id"])
     op.create_index("ix_conflict_articles_article_id", "conflict_articles", ["article_id"])

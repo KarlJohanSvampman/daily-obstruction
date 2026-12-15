@@ -76,7 +76,7 @@ class Conflict(Base):
 
 class ConflictArticle(Base):
     __tablename__ = "conflict_articles"
-    __table_args__ = (UniqueConstraint("conflict_id", "article_id", name="uq_conflict_article"),)
+    __table_args__ = (UniqueConstraint("article_id", name="uq_conflict_article_single_conflict"),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
     conflict_id: Mapped[int] = mapped_column(ForeignKey("conflicts.id", ondelete="CASCADE"), nullable=False, index=True)
