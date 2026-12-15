@@ -56,6 +56,15 @@ class AssessmentCreate(BaseModel):
     rationale: str = Field(min_length=10, max_length=12000)
 
 
+def calculate_newsworthiness_score(payload: AssessmentCreate) -> float:
+    """Map the weighted 1–5 editorial rubric to 0–100; confidence stays separate."""
+    weighted = (
+        payload.impact * 0.25 + payload.scale * 0.20 + payload.severity * 0.15
+        + payload.duration * 0.10 + payload.proximity * 0.10 + payload.public_interest * 0.20
+    )
+    return round((weighted - 1) * 25, 1)
+
+
 def _require_conflict(db: Session, conflict_id: int) -> Conflict:
     conflict = db.get(Conflict, conflict_id)
     if conflict is None:
@@ -186,16 +195,9 @@ def delete_evidence(conflict_id: int, evidence_id: int, db: Session = Depends(ge
 @router.post("/{conflict_id}/assessments", status_code=status.HTTP_201_CREATED)
 def add_assessment(conflict_id: int, payload: AssessmentCreate, db: Session = Depends(get_db)):
     _require_conflict(db, conflict_id)
-    # Weighted, transparent 1–5 rubric mapped to 0–100. Evidence quality is
-    # recorded separately as confidence and deliberately does not inflate impact.
-    weighted = (
-        payload.impact * 0.25 + payload.scale * 0.20 + payload.severity * 0.15
-        + payload.duration * 0.10 + payload.proximity * 0.10 + payload.public_interest * 0.20
-    )
-    score = round((weighted - 1) * 25, 1)
-    item = NewsworthinessAssessment(
-        conflict_id=conflict_id, score=score, **payload.model_dump()
-    )
+    # Evidence quality is confidence, not newsworthiness.
+    score = calculate_newsworthiness_score(payload)
+    item = NewsworthinessAssessment(conflict_id=conflict_id, score=score, **payload.model_dump())
     db.add(item)
     db.commit()
     db.refresh(item)
