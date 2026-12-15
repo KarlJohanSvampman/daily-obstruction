@@ -222,10 +222,90 @@ function ResearchWorkspace(){
   </section>;
 }
 
+
+type EditorialBrief = {
+  conflict_id:number; conflict_title:string; generated_at:string; research_status:string;
+  coverage:{article_count:number;outlet_count:number;outlets:string[];window_days:number;undated_articles:number};
+  newsworthiness:{score:number|null;assessed_at:string|null;evidence_confidence:number|null;interpretation:string;caveat:string};
+  research_gaps:{area:string;task:string}[];
+  evidence_gaps:{category:string;task:string}[];
+  perspective_gaps:{actor:string|null;task:string}[];
+  story_angles:{label:string;angle:string;why:string}[];
+  evidence_register:{id:number;category:string;claim:string;source_title:string;source_url:string;publisher:string|null;reliability:number;limitations:string|null}[];
+  editorial_cautions:string[];
+};
+function EditorialWorkspace() {
+  const [conflicts,setConflicts]=useState<TrackedConflict[]>([]);
+  const [selected,setSelected]=useState<number|''>('');
+  const [days,setDays]=useState(30);
+  const [brief,setBrief]=useState<EditorialBrief|null>(null);
+  const [loading,setLoading]=useState(true);
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState('');
+  const loadConflicts=async()=>{
+    setLoading(true);
+    try {
+      const r=await fetch('/api/conflicts');
+      if(!r.ok) throw new Error('Could not load tracked conflicts');
+      const data:TrackedConflict[]=await r.json();
+      setConflicts(data);
+      setSelected(current=>current&&data.some(c=>c.id===current)?current:(data[0]?.id??''));
+      setError('');
+    } catch(e) {setError(e instanceof Error?e.message:'Request failed');}
+    finally {setLoading(false);}
+  };
+  useEffect(()=>{void loadConflicts();},[]);
+  const loadBrief=async(id:number,windowDays=days)=>{
+    setBusy(true);
+    try {
+      const r=await fetch('/api/conflicts/'+id+'/editorial-brief?days='+windowDays);
+      const data=await r.json();
+      if(!r.ok) throw new Error(data.detail||'Could not generate editorial brief');
+      setBrief(data);setError('');
+    } catch(e) {setBrief(null);setError(e instanceof Error?e.message:'Brief request failed');}
+    finally {setBusy(false);}
+  };
+  useEffect(()=>{if(selected)void loadBrief(selected,days);else setBrief(null);},[selected,days]);
+  const conflict=conflicts.find(c=>c.id===selected);
+  return <section className="content source-page editorial-page">
+    <div className="heading"><div><div className="eyebrow">EDITORIAL DESK <span>•</span> STORY DEVELOPMENT</div><h1>Editorial briefs</h1><p>Turn monitored coverage and verified research into useful reporting questions and story angles.</p></div><button className="primary-action" onClick={()=>selected&&void loadBrief(selected)} disabled={!selected||busy}><RefreshCw size={14}/>{busy?'Building…':'Refresh brief'}</button></div>
+    {error&&<div className="source-error"><span>{error}</span><button onClick={()=>setError('')}><X size={14}/></button></div>}
+    <div className="editorial-toolbar">
+      <label>Tracked conflict<select value={selected} onChange={e=>setSelected(e.target.value?Number(e.target.value):'')}><option value="">Choose a conflict</option>{conflicts.map(c=><option key={c.id} value={c.id}>{c.title}</option>)}</select></label>
+      <label>Coverage window<select value={days} onChange={e=>setDays(Number(e.target.value))}><option value={7}>Last 7 days</option><option value={30}>Last 30 days</option><option value={90}>Last 90 days</option><option value={365}>Last 365 days</option></select></label>
+      <span>{conflict?conflict.status.toUpperCase()+' · '+conflict.article_count+' linked articles':'Select a conflict to begin'}</span>
+    </div>
+    {loading?<div className="panel source-empty">Loading conflicts…</div>:!conflicts.length?<div className="panel source-empty"><FileText size={25}/><b>No tracked conflicts yet</b><span>Review candidate groups in Conflicts before creating an editorial brief.</span></div>:!brief?<div className="panel source-empty">{busy?'Building evidence-grounded brief…':'Choose a conflict to view its brief.'}</div>:<>
+      <div className="editorial-scorecards">
+        <div><small>MONITORED ARTICLES</small><strong>{brief.coverage.article_count}</strong><span>{brief.coverage.outlet_count} outlets · {brief.coverage.undated_articles} undated</span></div>
+        <div><small>NEWSWORTHINESS</small><strong>{brief.newsworthiness.score===null?'—':brief.newsworthiness.score+'/100'}</strong><span>{brief.newsworthiness.evidence_confidence===null?'No confidence rating':'Evidence confidence '+brief.newsworthiness.evidence_confidence+'/5'}</span></div>
+        <div><small>RESEARCH GAPS</small><strong>{brief.research_gaps.length+brief.evidence_gaps.length+brief.perspective_gaps.length}</strong><span>Context, evidence and perspectives to investigate</span></div>
+      </div>
+      <div className="panel editorial-attention"><div><span className="eyebrow">ATTENTION VS SIGNIFICANCE</span><p>{brief.newsworthiness.interpretation}</p><small>{brief.newsworthiness.caveat}</small></div><div className="editorial-outlets">{brief.coverage.outlets.length?brief.coverage.outlets.map(name=><span key={name}>{name}</span>):<span>No outlet data</span>}</div></div>
+      <div className="editorial-columns">
+        <div className="panel editorial-panel"><div className="panel-head"><div><h3>Research tasks</h3><p>Gaps are prompts for reporting, not assumed facts.</p></div><span className="period">{brief.research_gaps.length+brief.evidence_gaps.length+brief.perspective_gaps.length} OPEN</span></div>
+          <div className="editorial-task-group"><b>Missing context</b>{brief.research_gaps.map((item,i)=><article key={'r'+i}><strong>{item.area.replaceAll('_',' ')}</strong><p>{item.task}</p></article>)}{!brief.research_gaps.length&&<p className="editorial-clear">Core context fields have been filled in.</p>}</div>
+          <div className="editorial-task-group"><b>Evidence to find</b>{brief.evidence_gaps.map((item,i)=><article key={'e'+i}><strong>{item.category.replaceAll('_',' ')}</strong><p>{item.task}</p></article>)}{!brief.evidence_gaps.length&&<p className="editorial-clear">All suggested evidence categories are represented.</p>}</div>
+          <div className="editorial-task-group"><b>Missing perspectives</b>{brief.perspective_gaps.map((item,i)=><article key={'p'+i}><strong>{item.actor||'Stakeholder mapping'}</strong><p>{item.task}</p></article>)}{!brief.perspective_gaps.length&&<p className="editorial-clear">Recorded actors have stated positions.</p>}</div>
+        </div>
+        <div className="panel editorial-panel"><div className="panel-head"><div><h3>Potential story angles</h3><p>Starting points for original reporting, not ready-made conclusions.</p></div><span className="period">{brief.story_angles.length} ANGLES</span></div>
+          {brief.story_angles.map((angle,i)=><article className="editorial-angle" key={i}><span>0{i+1}</span><div><h4>{angle.label}</h4><p>{angle.angle}</p><small>{angle.why}</small></div></article>)}
+        </div>
+      </div>
+      <div className="panel editorial-panel"><div className="panel-head"><div><h3>Evidence used</h3><p>Every recorded claim retains its original source attribution and limitations.</p></div><span className="period">{brief.evidence_register.length} RECORDS</span></div>
+        {brief.evidence_register.length?<div className="editorial-evidence">{brief.evidence_register.map(item=><article key={item.id}><div><a href={item.source_url} target="_blank" rel="noreferrer">{item.source_title} <ArrowUpRight size={12}/></a><small>{item.publisher||'Publisher not specified'} · {item.category.replaceAll('_',' ')} · reliability {item.reliability}/5</small><p>{item.claim}</p>{item.limitations&&<small>Limitations: {item.limitations}</small>}</div></article>)}</div>:<p className="editorial-clear">No evidence has been registered yet. Add sources in the Research workspace before using this brief as a basis for publication.</p>}
+      </div>
+      <div className="panel editorial-cautions"><h3>Editorial safeguards</h3><ul>{brief.editorial_cautions.map((item,i)=><li key={i}>{item}</li>)}</ul><p>This brief is a research aid, not a publishable article. Verify every claim and add reporting before drafting.</p></div>
+      <div className="editorial-footer"><span>Generated {new Date(brief.generated_at).toLocaleString()} · Research status: {brief.research_status.replaceAll('_',' ')}</span><button onClick={()=>{window.dispatchEvent(new CustomEvent("daily-obstruction-open-research"));}}>Open research desk</button></div>
+    </>}
+  </section>;
+}
+
 export default function App() {
   const [active, setActive] = useState('Dashboard');
   const [sub, setSub] = useState('Overview');
   const [query, setQuery] = useState('');
+  useEffect(()=>{const handler=()=>{setActive('Research');setSub('Research queue');};window.addEventListener('daily-obstruction-open-research',handler);return()=>window.removeEventListener('daily-obstruction-open-research',handler);},[]);
   const current = nav.find(item => item.label === active);
   return <div className="shell">
     <aside className="sidebar">
@@ -244,7 +324,7 @@ export default function App() {
     <main>
       <header className="topbar"><div className="crumb">Workspace <span>/</span> {active} <span>/</span> <b>{sub}</b></div><div className="tools"><div className="search"><Search size={15}/><input value={query} onChange={e=>setQuery(e.target.value)} placeholder="Search conflicts, sources..."/></div><span className="badge">DEVELOPMENT</span></div></header>
       <nav className="subnav">{(current?.subs??['General','Preferences']).map(item=><button key={item} className={sub===item?'current':''} onClick={()=>setSub(item)}>{item}</button>)}</nav>
-      {active==='Sources'?(sub==='Filtering rules'?<FilteringRules/>:<SourceManager tab={sub}/>):active==='Conflicts'?<ConflictWorkspace tab={sub}/>:active==='Research'?<ResearchWorkspace/>:<section className="content">
+      {active==='Sources'?(sub==='Filtering rules'?<FilteringRules/>:<SourceManager tab={sub}/>):active==='Conflicts'?<ConflictWorkspace tab={sub}/>:active==='Research'?<ResearchWorkspace/>:active==='Editorial'?<EditorialWorkspace/>:<section className="content">
         <div className="heading"><div><div className="eyebrow">MONITORING WORKSPACE <span>•</span> EDITORIAL DESK</div><h1>{active==='Dashboard'?'Good evening.':active}</h1><p>{'Manage '+active.toLowerCase()+' across The Daily Obstruction.'}</p></div><button className="pipeline"><Activity size={15}/> Pipeline status <i/> Initialising</button></div>
         <div className="notice"><Sparkles size={18}/><div><b>Your editorial intelligence workspace</b><p>The monitoring pipeline is being built in stages. Sources can now be connected and their feeds collected automatically.</p></div><button onClick={()=>{setActive('Sources');setSub('All sources')}}>Manage sources <ArrowUpRight size={14}/></button></div>
         <div className="section-head"><div><h2>Monitoring overview</h2><p>Live metrics will appear as ingestion and analysis are enabled.</p></div><span className="period">TODAY <ChevronDown size={13}/></span></div>
