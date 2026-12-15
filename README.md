@@ -26,11 +26,12 @@ AI-assisted news monitoring and editorial analysis. The platform collects real-w
 2. Copy `.env.example` to `.env`.
 3. Change the example database password before exposing the service beyond localhost.
 4. Run `docker compose up --build`.
-5. Open `http://localhost:8080`.
-6. API liveness: `http://localhost:8080/api/health/live`.
-7. API readiness: `http://localhost:8080/api/health/ready`.
+5. Apply database migrations: `docker compose exec backend alembic upgrade head`.
+6. Open `http://localhost:8080` and select **Sources** to connect RSS/Atom feeds.
+7. API liveness: `http://localhost:8080/api/health/live`.
+8. API readiness: `http://localhost:8080/api/health/ready`.
 
-The Compose stack exposes only Nginx. PostgreSQL and Redis remain on the internal Docker network.
+The Compose stack exposes only Nginx. PostgreSQL and Redis remain on the internal Docker network. The dedicated `rss-worker` checks enabled feeds every 30 seconds and refreshes each source when its configured polling interval has elapsed. Manual refresh remains available from the Sources screen.
 
 ## Development checks
 
