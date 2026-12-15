@@ -8,7 +8,7 @@ const nav = [
   { label: 'Sources', icon: Rss, subs: ['All sources', 'Feed health', 'Filtering rules'] },
   { label: 'Conflicts', icon: ShieldAlert, subs: ['All conflicts', 'Candidate groups', 'Attention discrepancy', 'Underreported'] },
   { label: 'Research', icon: Globe2, subs: ['Research queue', 'Statistics', 'Historical context'] },
-  { label: 'Editorial', icon: FileText, subs: ['Review queue', 'Assessments', 'Instructions'] },
+  { label: 'Editorial', icon: FileText, subs: ['Story drafts', 'Review queue', 'Research briefs', 'Assessments', 'Instructions'] },
   { label: 'Publications', icon: Newspaper, subs: ['Articles', 'Daily editions', 'Weekly editions'] },
 ];
 
@@ -301,6 +301,193 @@ function EditorialWorkspace() {
   </section>;
 }
 
+
+type StorySourceView = {id:number;source_article_id:number|null;research_evidence_id:number|null;source_label:string;source_url:string|null;publisher:string|null;usage_type:'supports'|'attributes'|'context'|'challenges';note:string|null;added_at:string};
+type StoryRevisionView = {id:number;revision_number:number;snapshot:{content:{headline:string;dek:string|null;editorial_angle:string|null;body_markdown:string;author_name:string|null};status:string;source_references:StorySourceView[]};changed_by:string|null;change_note:string|null;created_at:string};
+type StoryRecord = {id:number;conflict_id:number;headline:string;dek:string|null;editorial_angle:string|null;body_markdown:string;status:'draft'|'in_review'|'approved'|'published';author_name:string|null;reviewer_name:string|null;created_at:string;updated_at:string;submitted_at:string|null;approved_at:string|null;published_at:string|null;sources:StorySourceView[];revisions:{id:number;revision_number:number;changed_by:string|null;change_note:string|null;created_at:string}[]};
+type StoryEvidenceChoice = {id:number;category:string;claim:string;source_title:string;source_url:string;publisher:string|null;reliability:number;limitations:string|null};
+function StoryWorkspace({tab}:{tab:string}) {
+  const [conflicts,setConflicts]=useState<TrackedConflict[]>([]);
+  const [selectedConflict,setSelectedConflict]=useState<number|''>('');
+  const [stories,setStories]=useState<StoryRecord[]>([]);
+  const [selectedStory,setSelectedStory]=useState<number|''>('');
+  const [evidence,setEvidence]=useState<StoryEvidenceChoice[]>([]);
+  const [revisions,setRevisions]=useState<StoryRevisionView[]>([]);
+  const [headline,setHeadline]=useState('');
+  const [dek,setDek]=useState('');
+  const [angle,setAngle]=useState('');
+  const [body,setBody]=useState('');
+  const [author,setAuthor]=useState('Editorial desk');
+  const [newHeadline,setNewHeadline]=useState('');
+  const [sourceChoice,setSourceChoice]=useState('');
+  const [sourceRole,setSourceRole]=useState<'supports'|'attributes'|'context'|'challenges'>('supports');
+  const [sourceNote,setSourceNote]=useState('');
+  const [loading,setLoading]=useState(true);
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState('');
+  const [notice,setNotice]=useState('');
+  const [preview,setPreview]=useState(false);
+  const conflict=conflicts.find(c=>c.id===selectedConflict);
+  const story=stories.find(s=>s.id===selectedStory);
+  const replaceStory=(updated:StoryRecord)=>{setStories(old=>[updated,...old.filter(s=>s.id!==updated.id)].sort((a,b)=>b.updated_at.localeCompare(a.updated_at)));setSelectedStory(updated.id);};
+  const loadConflicts=async()=>{
+    setLoading(true);
+    try {
+      const r=await fetch('/api/conflicts');
+      if(!r.ok)throw new Error('Could not load tracked conflicts');
+      const rows:TrackedConflict[]=await r.json();
+      setConflicts(rows);
+      if(rows.length)setSelectedConflict(old=>old&&rows.some(c=>c.id===old)?old:rows[0].id);
+      else setSelectedConflict('');
+      setError('');
+    } catch(e) {setError(e instanceof Error?e.message:'Request failed');}
+    finally {setLoading(false);}
+  };
+  useEffect(()=>{void loadConflicts();},[]);
+  const loadConflictData=async(id:number)=>{
+    setLoading(true);
+    try {
+      const [sr,rr]=await Promise.all([fetch('/api/stories?conflict_id='+id),fetch('/api/conflicts/'+id+'/research')]);
+      if(!sr.ok||!rr.ok)throw new Error('Could not load story drafts or research evidence');
+      const [storyRows,research]=await Promise.all([sr.json(),rr.json()]);
+      setStories(storyRows);
+      setEvidence(research.evidence||[]);
+      setSelectedStory(old=>old&&storyRows.some((s:StoryRecord)=>s.id===old)?old:(storyRows[0]?.id??''));
+      setRevisions([]);
+      setError('');
+    } catch(e) {setError(e instanceof Error?e.message:'Could not load conflict workspace');}
+    finally {setLoading(false);}
+  };
+  useEffect(()=>{if(selectedConflict)void loadConflictData(selectedConflict);else{setStories([]);setEvidence([]);setSelectedStory('');}},[selectedConflict]);
+  useEffect(()=>{
+    if(story){setHeadline(story.headline);setDek(story.dek||'');setAngle(story.editorial_angle||'');setBody(story.body_markdown||'');setAuthor(story.author_name||'Editorial desk');}
+    else {setHeadline('');setDek('');setAngle('');setBody('');}
+  },[selectedStory,stories]);
+  useEffect(()=>{
+    if(!selectedStory){setRevisions([]);return;}
+    let cancelled=false;
+    void fetch('/api/stories/'+selectedStory+'/revisions').then(async r=>{if(!r.ok)throw new Error('Could not load revision history');return r.json();}).then(rows=>{if(!cancelled)setRevisions(rows);}).catch(e=>{if(!cancelled)setError(e instanceof Error?e.message:'Revision history unavailable');});
+    return()=>{cancelled=true;};
+  },[selectedStory,story?.revisions.length]);
+  const createStory=async(e:FormEvent)=>{
+    e.preventDefault();if(!selectedConflict)return;
+    setBusy(true);setError('');setNotice('');
+    try{
+      const r=await fetch('/api/stories',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({conflict_id:selectedConflict,headline:newHeadline,author_name:author})});
+      const data=await r.json();if(!r.ok)throw new Error(data.detail||'Could not create draft');
+      setNewHeadline('');replaceStory(data);setNotice('Draft created. Add context, reporting and source references before review.');
+    }catch(e){setError(e instanceof Error?e.message:'Could not create draft');}
+    finally{setBusy(false);}
+  };
+  const saveStory=async()=>{
+    if(!story)return;
+    setBusy(true);setError('');setNotice('');
+    try{
+      const r=await fetch('/api/stories/'+story.id,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({headline,dek:dek||null,editorial_angle:angle||null,body_markdown:body,author_name:author,change_note:'Editorial desk saved draft'})});
+      const data=await r.json();if(!r.ok)throw new Error(data.detail||'Could not save story');
+      replaceStory(data);setNotice('Draft saved and revision recorded.');
+    }catch(e){setError(e instanceof Error?e.message:'Could not save draft');}
+    finally{setBusy(false);}
+  };
+  const addSource=async(e:FormEvent)=>{
+    e.preventDefault();if(!story||!sourceChoice)return;
+    const [kind,idText]=sourceChoice.split(':');
+    const payload=kind==='article'?{source_article_id:Number(idText),usage_type:sourceRole,note:sourceNote||null}:{research_evidence_id:Number(idText),usage_type:sourceRole,note:sourceNote||null};
+    setBusy(true);setError('');setNotice('');
+    try{
+      const r=await fetch('/api/stories/'+story.id+'/sources',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+      const data=await r.json();if(!r.ok)throw new Error(data.detail||'Could not attach source');
+      setSourceChoice('');setSourceNote('');await reloadStory(story.id);setNotice('Source attached and revision recorded.');
+    }catch(e){setError(e instanceof Error?e.message:'Could not attach source');}
+    finally{setBusy(false);}
+  };
+  const reloadStory=async(id:number)=>{
+    const r=await fetch('/api/stories/'+id);if(!r.ok)throw new Error('Could not reload story');
+    const data=await r.json();replaceStory(data);
+  };
+  const removeSource=async(sourceId:number)=>{
+    if(!story)return;
+    setBusy(true);setError('');setNotice('');
+    try{const r=await fetch('/api/stories/'+story.id+'/sources/'+sourceId,{method:'DELETE'});if(!r.ok){const d=await r.json();throw new Error(d.detail||'Could not remove source');}await reloadStory(story.id);setNotice('Source removed and revision recorded.');}
+    catch(e){setError(e instanceof Error?e.message:'Could not remove source');}
+    finally{setBusy(false);}
+  };
+  const transition=async(target_status:string)=>{
+    if(!story)return;
+    if(target_status==='published'&&!window.confirm('Publish this story? Published stories are locked against further editing.'))return;
+    setBusy(true);setError('');setNotice('');
+    try{
+      const r=await fetch('/api/stories/'+story.id+'/transition',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({target_status,reviewer_name:author,change_note:'Editorial workflow: '+target_status})});
+      const data=await r.json();if(!r.ok)throw new Error(data.detail||'Could not change story status');
+      replaceStory(data);setNotice('Story moved to '+target_status.replace('_',' ')+'.');
+    }catch(e){setError(e instanceof Error?e.message:'Workflow transition failed');}
+    finally{setBusy(false);}
+  };
+  const articleOptions=conflict?.articles||[];
+  const sourceValue=(s:StorySourceView)=>s.source_article_id?'article:'+s.source_article_id:'evidence:'+s.research_evidence_id;
+  const canEdit=story?.status!=='published';
+  if(loading&&!conflicts.length)return <section className="content"><div className="panel source-empty">Loading editorial desk…</div></section>;
+  return <section className="content source-page story-workspace">
+    <div className="heading"><div><div className="eyebrow">EDITORIAL DESK <span>•</span> M6 STORY PRODUCTION</div><h1>{tab==='Review queue'?'Review queue':'Story drafts'}</h1><p>Write conflict-linked reporting, keep every source attributable and preserve the revision trail.</p></div><button className="primary-action" onClick={()=>{if(selectedConflict)void loadConflictData(selectedConflict);}}><RefreshCw size={14}/> Refresh</button></div>
+    {error&&<div className="source-error"><span>{error}</span><button onClick={()=>setError('')}><X size={14}/></button></div>}
+    {notice&&<div className="story-notice"><Check size={14}/>{notice}<button onClick={()=>setNotice('')}><X size={13}/></button></div>}
+    <div className="story-toolbar">
+      <label>Conflict<select value={selectedConflict} onChange={e=>setSelectedConflict(e.target.value?Number(e.target.value):'')}><option value="">Choose a tracked conflict</option>{conflicts.map(c=><option key={c.id} value={c.id}>{c.title}</option>)}</select></label>
+      <label>Story<select value={selectedStory} onChange={e=>setSelectedStory(e.target.value?Number(e.target.value):'')}><option value="">Choose a story</option>{stories.map(s=><option key={s.id} value={s.id}>{s.headline} · {s.status.replace('_',' ')}</option>)}</select></label>
+      {story&&<span className={'story-status '+story.status}>{story.status.replace('_',' ')}</span>}
+    </div>
+    {!selectedConflict?<div className="panel source-empty"><FileText size={24}/><b>No tracked conflicts yet</b><span>Confirm a candidate group in Conflicts before drafting a story.</span></div>:<>
+      <form className="story-create" onSubmit={createStory}>
+        <label>Start a new story<input required minLength={5} maxLength={500} value={newHeadline} onChange={e=>setNewHeadline(e.target.value)} placeholder="Working headline for this conflict"/></label>
+        <button className="primary-action" disabled={busy||newHeadline.trim().length<5}><Plus size={14}/> Create draft</button>
+      </form>
+      {loading?<div className="panel source-empty">Loading stories and evidence…</div>:!stories.length?<div className="panel source-empty"><FileText size={24}/><b>No stories for this conflict</b><span>Create a draft above to begin the reporting and editing workflow.</span></div>:!story?<div className="panel source-empty">Choose a story to edit.</div>:<>
+        <div className="story-layout">
+          <div className="story-main">
+            <div className="panel story-editor">
+              <div className="panel-head"><div><h3>Story manuscript</h3><p>Original reporting should distinguish sourced facts, attributed claims and analysis.</p></div><button onClick={()=>setPreview(v=>!v)}>{preview?'Edit manuscript':'Preview'}</button></div>
+              {preview?<div className="story-preview"><div className="eyebrow">PUBLICATION PREVIEW · {story.status.toUpperCase()}</div><h1>{headline||'Untitled story'}</h1>{dek&&<p className="story-dek">{dek}</p>}<p className="story-byline">By {author||'Editorial desk'} · {conflict?.title}</p>{angle&&<aside><b>Editorial angle</b><p>{angle}</p></aside>}<pre>{body||'The story body will appear here.'}</pre></div>:<>
+                <label>Headline<input value={headline} minLength={5} maxLength={500} onChange={e=>setHeadline(e.target.value)} disabled={!canEdit}/></label>
+                <label>Standfirst / dek<textarea value={dek} maxLength={2000} onChange={e=>setDek(e.target.value)} placeholder="A concise summary that tells readers why this matters." disabled={!canEdit}/></label>
+                <label>Editorial angle<textarea value={angle} maxLength={12000} onChange={e=>setAngle(e.target.value)} placeholder="What is the central question? What context or evidence changes how this story should be understood?" disabled={!canEdit}/></label>
+                <label>Article body <span className="field-hint">Markdown supported · preserve attribution and uncertainty</span><textarea className="story-body-input" value={body} maxLength={100000} onChange={e=>setBody(e.target.value)} placeholder={'## What happened\\n\\nSet out verified facts and cite the reporting sources in the source register.\\n\\n## What is disputed\\n\\nAttribute claims to the people or institutions making them.\\n\\n## Why it matters\\n\\nExplain the wider consequences and what remains unknown.'} disabled={!canEdit}/></label>
+                <div className="story-editor-actions"><span>{story.updated_at?'Last saved '+new Date(story.updated_at).toLocaleString():'Unsaved draft'}</span><button className="primary-action" disabled={busy||!canEdit||headline.trim().length<5}><Check size={14}/> Save draft</button></div>
+              </>}
+              {!canEdit&&<div className="story-locked">This story is published and locked. Create a separate draft to prepare a correction or update.</div>}
+            </div>
+            <div className="panel story-editor"><div className="panel-head"><div><h3>Source register</h3><p>Attach original feed articles and research evidence to this story.</p></div><span className="period">{story.sources.length} SOURCES</span></div>
+              {canEdit&&<form className="story-source-form" onSubmit={addSource}>
+                <label>Source<select required value={sourceChoice} onChange={e=>setSourceChoice(e.target.value)}><option value="">Choose linked article or evidence</option><optgroup label="Conflict-linked news articles">{articleOptions.map(a=><option key={'a'+a.id} value={'article:'+a.id}>{a.source_name} — {a.title}</option>)}</optgroup><optgroup label="Research evidence">{evidence.map(ev=><option key={'e'+ev.id} value={'evidence:'+ev.id}>{ev.source_title} — {ev.category.replace(/_/g,' ')}</option>)}</optgroup></select></label>
+                <label>Use in story<select value={sourceRole} onChange={e=>setSourceRole(e.target.value as typeof sourceRole)}><option value="supports">Supports a factual point</option><option value="attributes">Attributed statement / claim</option><option value="context">Background context</option><option value="challenges">Challenges or contradicts</option></select></label>
+                <label>Editorial note<input value={sourceNote} onChange={e=>setSourceNote(e.target.value)} placeholder="What does this source establish or not establish?"/></label>
+                <button className="primary-action" disabled={busy||!sourceChoice}><Plus size={13}/> Attach source</button>
+              </form>}
+              <div className="story-source-list">{story.sources.map(s=><article key={s.id}><div><a href={s.source_url||'#'} target="_blank" rel="noreferrer">{s.source_label} <ArrowUpRight size={12}/></a><small>{s.publisher||'Publisher not specified'} · {s.usage_type.replace('_',' ')} · added {new Date(s.added_at).toLocaleDateString()}</small>{s.note&&<p>{s.note}</p>}</div>{canEdit&&<button disabled={busy} onClick={()=>void removeSource(s.id)} title="Remove source"><Trash2 size={14}/></button>}</article>)}{!story.sources.length&&<p className="research-empty">No source references attached. Add reporting and research evidence before submitting this story for review.</p>}</div>
+            </div>
+          </div>
+          <aside className="story-side">
+            <div className="panel story-side-panel"><div className="panel-head"><div><h3>Workflow</h3><p>Explicit editorial sign-off</p></div></div><label>Author / editor<input value={author} onChange={e=>setAuthor(e.target.value)} disabled={!canEdit}/></label>
+              <div className="story-workflow-actions">
+                {story.status==='draft'&&<button className="primary-action" disabled={busy||story.sources.length===0||headline.trim().length<5} onClick={()=>void transition('in_review')}>Submit for review</button>}
+                {story.status==='in_review'&&<><button disabled={busy} onClick={()=>void transition('draft')}>Return to draft</button><button className="primary-action" disabled={busy} onClick={()=>void transition('approved')}>Approve story</button></>}
+                {story.status==='approved'&&<><button disabled={busy} onClick={()=>void transition('in_review')}>Reopen review</button><button className="primary-action" disabled={busy} onClick={()=>void transition('published')}>Publish & lock</button></>}
+                {story.status==='published'&&<p className="story-locked">Published {story.published_at?new Date(story.published_at).toLocaleString():''}. This record is immutable.</p>}
+              </div>
+              {story.status==='draft'&&<small className="story-workflow-hint">{story.sources.length?'A source register is present.':'Attach at least one source before submitting for review.'}</small>}
+              {story.status==='approved'&&<small className="story-workflow-hint">Publishing locks this story record. A correction should be drafted as a new story.</small>}
+            </div>
+            <div className="panel story-side-panel"><div className="panel-head"><div><h3>Revision history</h3><p>Immutable content and source snapshots</p></div><span className="period">{revisions.length} VERSIONS</span></div>
+              <div className="story-revisions">{revisions.map(r=><article key={r.id}><b>Revision {r.revision_number}</b><small>{r.change_note||'Saved change'} · {new Date(r.created_at).toLocaleString()}</small><span>{r.snapshot.status.replace('_',' ')} · {r.snapshot.source_references.length} source references</span></article>)}{!revisions.length&&<p className="research-empty">No revision history available.</p>}</div>
+            </div>
+            <div className="story-side-note"><ShieldAlert size={15}/><p>Drafting is not fact-checking. Verify claims independently, represent relevant parties fairly, disclose uncertainty and preserve the publisher's original link.</p></div>
+          </aside>
+        </div>
+      </>}
+    </>}
+  </section>;
+}
+
+
 export default function App() {
   const [active, setActive] = useState('Dashboard');
   const [sub, setSub] = useState('Overview');
@@ -324,7 +511,7 @@ export default function App() {
     <main>
       <header className="topbar"><div className="crumb">Workspace <span>/</span> {active} <span>/</span> <b>{sub}</b></div><div className="tools"><div className="search"><Search size={15}/><input value={query} onChange={e=>setQuery(e.target.value)} placeholder="Search conflicts, sources..."/></div><span className="badge">DEVELOPMENT</span></div></header>
       <nav className="subnav">{(current?.subs??['General','Preferences']).map(item=><button key={item} className={sub===item?'current':''} onClick={()=>setSub(item)}>{item}</button>)}</nav>
-      {active==='Sources'?(sub==='Filtering rules'?<FilteringRules/>:<SourceManager tab={sub}/>):active==='Conflicts'?<ConflictWorkspace tab={sub}/>:active==='Research'?<ResearchWorkspace/>:active==='Editorial'?<EditorialWorkspace/>:<section className="content">
+      {active==='Sources'?(sub==='Filtering rules'?<FilteringRules/>:<SourceManager tab={sub}/>):active==='Conflicts'?<ConflictWorkspace tab={sub}/>:active==='Research'?<ResearchWorkspace/>:active==='Editorial'?(sub==='Story drafts'||sub==='Review queue'?<StoryWorkspace tab={sub}/>:<EditorialWorkspace/>):<section className="content">
         <div className="heading"><div><div className="eyebrow">MONITORING WORKSPACE <span>•</span> EDITORIAL DESK</div><h1>{active==='Dashboard'?'Good evening.':active}</h1><p>{'Manage '+active.toLowerCase()+' across The Daily Obstruction.'}</p></div><button className="pipeline"><Activity size={15}/> Pipeline status <i/> Initialising</button></div>
         <div className="notice"><Sparkles size={18}/><div><b>Your editorial intelligence workspace</b><p>The monitoring pipeline is being built in stages. Sources can now be connected and their feeds collected automatically.</p></div><button onClick={()=>{setActive('Sources');setSub('All sources')}}>Manage sources <ArrowUpRight size={14}/></button></div>
         <div className="section-head"><div><h2>Monitoring overview</h2><p>Live metrics will appear as ingestion and analysis are enabled.</p></div><span className="period">TODAY <ChevronDown size={13}/></span></div>
