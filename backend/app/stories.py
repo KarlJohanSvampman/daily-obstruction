@@ -50,7 +50,7 @@ def _require_story(db: Session, story_id: int) -> Story:
 
 
 def _source_out(item: StorySource) -> dict:
-    return {"id": item.id, "source_article_id": item.source_article_id, "research_evidence_id": item.research_evidence_id, "source_label": item.source_label, "source_url": item.source_url, "publisher": item.publisher, "usage_type": item.usage_type, "note": item.note, "added_at": item.added_at}
+    return {"id": item.id, "source_article_id": item.source_article_id, "research_evidence_id": item.research_evidence_id, "source_label": item.source_label, "source_url": item.source_url, "publisher": item.publisher, "usage_type": item.usage_type, "note": item.note, "added_at": item.added_at.isoformat() if item.added_at else None}
 
 
 def _snapshot(db: Session, story: Story) -> dict:
