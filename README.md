@@ -31,6 +31,8 @@ AI-assisted news monitoring and editorial analysis. The platform collects real-w
 7. API liveness: `http://localhost:8080/api/health/live`.
 8. API readiness: `http://localhost:8080/api/health/ready`.
 
+The **Dashboard** shows live operational counts and the RSS worker heartbeat. The worker records a heartbeat and the outcome of each polling/edition cycle; the dashboard marks it online when the last heartbeat is no older than 90 seconds and stale otherwise. The status endpoint is available at `/api/operations/status`.
+
 The Compose stack exposes only Nginx. PostgreSQL and Redis remain on the internal Docker network. The dedicated `rss-worker` checks enabled feeds every 30 seconds and refreshes each source when its configured polling interval has elapsed. It also creates missing daily editions after 06:00 local time and the previous complete Monday–Sunday edition after 06:00 on Mondays (with catch-up for the previous seven daily periods). Scheduled editions are saved as drafts for editorial review, never published automatically. Set `EDITION_TIMEZONE` to an IANA timezone if the default `Europe/Stockholm` is not appropriate. Manual refresh remains available from the Sources screen.
 
 ## Development checks

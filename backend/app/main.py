@@ -12,6 +12,7 @@ from app.editorial import router as editorial_router
 from app.stories import router as stories_router
 from app.editions import router as editions_router
 from app.public import router as public_router
+from app.operations import router as operations_router
 from app.core.config import settings
 from app.core.database import engine
 
@@ -33,6 +34,7 @@ app.include_router(editorial_router)
 app.include_router(stories_router)
 app.include_router(editions_router)
 app.include_router(public_router)
+app.include_router(operations_router)
 
 
 @app.get("/health/live", tags=["health"])
