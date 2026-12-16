@@ -1,4 +1,6 @@
+import os
 from datetime import date, datetime, time, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel
@@ -9,6 +11,7 @@ from app.core.database import get_db
 from app.models import Conflict, ConflictArticle, Edition, NewsworthinessAssessment, Source, SourceArticle, Story
 
 router = APIRouter(prefix="/editions", tags=["publications"])
+EDITION_TIMEZONE = ZoneInfo(os.getenv("EDITION_TIMEZONE", "Europe/Stockholm"))
 
 
 class GenerateEdition(BaseModel):
@@ -19,13 +22,13 @@ class GenerateEdition(BaseModel):
 def edition_period(edition_type: str, requested_start: date | None = None) -> tuple[datetime, datetime]:
     if edition_type not in {"daily", "weekly"}:
         raise HTTPException(422, "edition_type must be daily or weekly")
-    start_date = requested_start or datetime.now(timezone.utc).date()
+    start_date = requested_start or datetime.now(EDITION_TIMEZONE).date()
     if edition_type == "weekly":
         start_date = start_date - timedelta(days=start_date.weekday())
         days = 7
     else:
         days = 1
-    start = datetime.combine(start_date, time.min, tzinfo=timezone.utc)
+    start = datetime.combine(start_date, time.min, tzinfo=EDITION_TIMEZONE)
     return start, start + timedelta(days=days)
 
 
@@ -113,33 +116,44 @@ def _edition_out(item: Edition) -> dict:
     }
 
 
-@router.post("/generate", status_code=status.HTTP_201_CREATED)
-def generate_edition(payload: GenerateEdition, db: Session = Depends(get_db)):
-    start, end = edition_period(payload.edition_type, payload.period_start)
+def generate_edition_record(db: Session, edition_type: str, requested_start: date | None = None) -> Edition:
+    """Create or refresh an unpublished edition snapshot for a complete period."""
+    start, end = edition_period(edition_type, requested_start)
     existing = db.scalar(select(Edition).where(
-        Edition.edition_type == payload.edition_type, Edition.period_start == start
+        Edition.edition_type == edition_type, Edition.period_start == start
     ))
     if existing and existing.status == "published":
         raise HTTPException(409, "This edition is already published and cannot be regenerated")
-    content = build_edition_content(db, start, end, payload.edition_type)
-    label = start.strftime("%B %-d, %Y")
-    if payload.edition_type == "weekly":
-        title = f"The Weekly Obstruction — week of {label}"
-        summary = f"{content['articles_in_period']} monitored articles across {content['outlets_in_period']} outlets covered {content['conflicts_in_period']} tracked conflicts."
-    else:
-        title = f"The Daily Obstruction — {label}"
-        summary = f"{content['articles_in_period']} monitored articles across {content['outlets_in_period']} outlets covered {content['conflicts_in_period']} tracked conflicts."
+    content = build_edition_content(db, start, end, edition_type)
+    label = start.strftime("%B %d, %Y").replace(" 0", " ")
+    title = (
+        f"The Weekly Obstruction — week of {label}"
+        if edition_type == "weekly"
+        else f"The Daily Obstruction — {label}"
+    )
+    summary = (
+        f"{content['articles_in_period']} monitored articles across "
+        f"{content['outlets_in_period']} outlets covered "
+        f"{content['conflicts_in_period']} tracked conflicts."
+    )
     if existing:
         existing.period_end, existing.title, existing.summary = end, title, summary
         existing.content, existing.generated_at = content, datetime.now(timezone.utc)
         edition = existing
     else:
-        edition = Edition(edition_type=payload.edition_type, period_start=start, period_end=end,
-                          title=title, summary=summary, content=content, status="draft")
+        edition = Edition(
+            edition_type=edition_type, period_start=start, period_end=end,
+            title=title, summary=summary, content=content, status="draft",
+        )
         db.add(edition)
     db.commit()
     db.refresh(edition)
-    return _edition_out(edition)
+    return edition
+
+
+@router.post("/generate", status_code=status.HTTP_201_CREATED)
+def generate_edition(payload: GenerateEdition, db: Session = Depends(get_db)):
+    return _edition_out(generate_edition_record(db, payload.edition_type, payload.period_start))
 
 
 @router.get("")
