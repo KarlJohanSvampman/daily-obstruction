@@ -213,3 +213,15 @@ class Edition(Base):
     status: Mapped[str] = mapped_column(String(20), default="draft", nullable=False, index=True)
     generated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class WorkerHeartbeat(Base):
+    __tablename__ = "worker_heartbeats"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    worker_name: Mapped[str] = mapped_column(String(100), unique=True, nullable=False)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    last_success_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_error: Mapped[str | None] = mapped_column(Text)
+    cycle_duration_seconds: Mapped[float | None] = mapped_column(nullable=True)
+    metrics: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)

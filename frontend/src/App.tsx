@@ -515,12 +515,64 @@ function PublicationsWorkspace({tab}:{tab:string}) {
 }
 
 
+
+function OperationsDashboard() {
+  const [data,setData] = useState<any>(null);
+  const [error,setError] = useState('');
+  const [updated,setUpdated] = useState<Date|null>(null);
+  const load = async () => {
+    try {
+      const response = await fetch('/api/operations/status');
+      if (!response.ok) throw new Error('Could not load operational status');
+      setData(await response.json());
+      setError('');
+      setUpdated(new Date());
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Status request failed');
+    }
+  };
+  useEffect(() => {
+    void load();
+    const timer = window.setInterval(() => void load(), 30000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const worker = data?.worker;
+  const pipeline = data?.pipeline;
+  const sources = data?.sources;
+  const workerLabel = worker?.status === 'online' ? 'Worker online' : worker?.status === 'stale' ? 'Worker not responding' : 'Worker not yet seen';
+  const cards = [
+    ['Collected articles', pipeline?.articles ?? '—', 'Stored from monitored feeds'],
+    ['Active conflicts', pipeline?.active_conflicts ?? '—', 'Currently being tracked'],
+    ['Published stories', pipeline?.published_stories ?? '—', 'Available on the public newspaper'],
+    ['Published editions', pipeline?.published_editions ?? '—', 'Daily and weekly editions'],
+  ];
+  return <section className="content operations-page">
+    <div className="heading"><div><div className="eyebrow">SYSTEM OVERVIEW <span>•</span> OPERATIONS</div><h1>Good morning.</h1><p>A live view of collection, editorial throughput and background processing.</p></div><button className="pipeline"><Activity size={15}/> {workerLabel} <i className={worker?.status==='online'?'is-online':worker?.status==='stale'?'is-stale':''}/></button></div>
+    {error&&<div className="notice"><ShieldAlert size={18}/><div><b>Could not refresh system status</b><p>{error}</p></div><button onClick={()=>void load()}>Retry</button></div>}
+    <div className="section-head"><div><h2>Pipeline overview</h2><p>Counts reflect the current database, not total real-world media coverage.</p></div><span className="period">{updated?'UPDATED '+updated.toLocaleTimeString():'LOADING'}</span></div>
+    <div className="metrics">{cards.map(([label,value,note])=><div className="metric" key={label}><div>{label}<Activity size={17}/></div><strong>{value}</strong><small>{note}</small></div>)}</div>
+    <div className="columns">
+      <div className="panel"><div className="panel-head"><div><h3>Background worker</h3><p>Feed polling and scheduled edition generation</p></div><Activity size={16}/></div>
+        <div className="ops-status-row"><span className={'ops-indicator '+(worker?.status||'unknown')}/><div><b>{workerLabel}</b><small>{worker?.last_seen_at?'Last heartbeat '+new Date(worker.last_seen_at).toLocaleString():'No heartbeat has been recorded yet.'}</small></div></div>
+        <div className="ops-detail-grid"><div><small>Last successful cycle</small><b>{worker?.last_success_at?new Date(worker.last_success_at).toLocaleString():'—'}</b></div><div><small>Cycle duration</small><b>{worker?.cycle_duration_seconds!=null?worker.cycle_duration_seconds+' s':'—'}</b></div><div><small>Sources polled last cycle</small><b>{worker?.metrics?.sources_polled??'—'}</b></div><div><small>Editions generated last cycle</small><b>{worker?.metrics?.editions_generated??'—'}</b></div></div>
+        {worker?.last_error&&<div className="ops-error"><b>Last worker error</b><p>{worker.last_error}</p></div>}
+      </div>
+      <div className="panel"><div className="panel-head"><div><h3>Feed health</h3><p>Configured sources and recent errors</p></div><Rss size={16}/></div>
+        <div className="ops-detail-grid"><div><small>Total sources</small><b>{sources?.total??'—'}</b></div><div><small>Enabled</small><b>{sources?.enabled??'—'}</b></div><div><small>Enabled with errors</small><b>{sources?.enabled_with_errors??'—'}</b></div><div><small>Draft stories</small><b>{pipeline?.draft_stories??'—'}</b></div><div><small>Stories in review</small><b>{pipeline?.stories_in_review??'—'}</b></div><div><small>Draft editions</small><b>{pipeline?.draft_editions??'—'}</b></div></div>
+        <button className="ops-link" onClick={()=>window.dispatchEvent(new CustomEvent('daily-obstruction-navigate',{detail:{active:'Sources',sub:'Feed health'}}))}>Review feed health <ArrowUpRight size={14}/></button>
+      </div>
+    </div>
+    <div className="panel ops-latest"><div className="panel-head"><div><h3>Latest edition generated</h3><p>Most recently generated publication snapshot</p></div><Newspaper size={16}/></div>{data?.latest_edition?<div className="ops-status-row"><div><b>{data.latest_edition.title}</b><small>{data.latest_edition.status.toUpperCase()} · {new Date(data.latest_edition.generated_at).toLocaleString()}</small></div></div>:<p className="empty-copy">No editions have been generated yet.</p>}</div>
+    <footer>THE DAILY OBSTRUCTION <span>Independent perspective. Evidence before emphasis.</span><span>Operational status refreshes every 30 seconds.</span></footer>
+  </section>;
+}
+
 export default function App() {
   if (window.location.pathname.startsWith('/paper')) return <PublicNewspaper />;
   const [active, setActive] = useState('Dashboard');
   const [sub, setSub] = useState('Overview');
   const [query, setQuery] = useState('');
-  useEffect(()=>{const handler=()=>{setActive('Research');setSub('Research queue');};window.addEventListener('daily-obstruction-open-research',handler);return()=>window.removeEventListener('daily-obstruction-open-research',handler);},[]);
+  useEffect(()=>{const handler=()=>{setActive('Research');setSub('Research queue');};const navigate=(event:Event)=>{const detail=(event as CustomEvent).detail;setActive(detail.active);setSub(detail.sub);};window.addEventListener('daily-obstruction-open-research',handler);window.addEventListener('daily-obstruction-navigate',navigate);return()=>{window.removeEventListener('daily-obstruction-open-research',handler);window.removeEventListener('daily-obstruction-navigate',navigate);};},[]);
   const current = nav.find(item => item.label === active);
   return <div className="shell">
     <aside className="sidebar">
@@ -539,7 +591,7 @@ export default function App() {
     <main>
       <header className="topbar"><div className="crumb">Workspace <span>/</span> {active} <span>/</span> <b>{sub}</b></div><div className="tools"><div className="search"><Search size={15}/><input value={query} onChange={e=>setQuery(e.target.value)} placeholder="Search conflicts, sources..."/></div><span className="badge">DEVELOPMENT</span></div></header>
       <nav className="subnav">{(current?.subs??['General','Preferences']).map(item=><button key={item} className={sub===item?'current':''} onClick={()=>setSub(item)}>{item}</button>)}</nav>
-      {active==='Sources'?(sub==='Filtering rules'?<FilteringRules/>:<SourceManager tab={sub}/>):active==='Conflicts'?<ConflictWorkspace tab={sub}/>:active==='Research'?<ResearchWorkspace/>:active==='Editorial'?(sub==='Story drafts'||sub==='Review queue'?<StoryWorkspace tab={sub}/>:<EditorialWorkspace/>):active==='Publications'?<PublicationsWorkspace tab={sub}/>:<section className="content">
+      {active==='Sources'?(sub==='Filtering rules'?<FilteringRules/>:<SourceManager tab={sub}/>):active==='Conflicts'?<ConflictWorkspace tab={sub}/>:active==='Research'?<ResearchWorkspace/>:active==='Editorial'?(sub==='Story drafts'||sub==='Review queue'?<StoryWorkspace tab={sub}/>:<EditorialWorkspace/>):active==='Publications'?<PublicationsWorkspace tab={sub}/>:active==='Dashboard'?<OperationsDashboard/>:<section className="content">
         <div className="heading"><div><div className="eyebrow">MONITORING WORKSPACE <span>•</span> EDITORIAL DESK</div><h1>{active==='Dashboard'?'Good evening.':active}</h1><p>{'Manage '+active.toLowerCase()+' across The Daily Obstruction.'}</p></div><button className="pipeline"><Activity size={15}/> Pipeline status <i/> Initialising</button></div>
         <div className="notice"><Sparkles size={18}/><div><b>Your editorial intelligence workspace</b><p>The monitoring pipeline is being built in stages. Sources can now be connected and their feeds collected automatically.</p></div><button onClick={()=>{setActive('Sources');setSub('All sources')}}>Manage sources <ArrowUpRight size={14}/></button></div>
         <div className="section-head"><div><h2>Monitoring overview</h2><p>Live metrics will appear as ingestion and analysis are enabled.</p></div><span className="period">TODAY <ChevronDown size={13}/></span></div>

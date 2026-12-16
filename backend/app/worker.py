@@ -1,13 +1,14 @@
 import logging
 import time
 from datetime import date, datetime, timedelta, timezone
+from time import perf_counter
 
 from sqlalchemy import or_, select
 
 from app.api import refresh_source
 from app.core.database import SessionLocal
 from app.editions import EDITION_TIMEZONE, edition_period, find_existing_edition, generate_edition_record
-from app.models import Edition, Source
+from app.models import Edition, Source, WorkerHeartbeat
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger("daily_obstruction.poller")
@@ -79,17 +80,63 @@ def generate_scheduled_editions(now: datetime | None = None) -> int:
     return generated
 
 
+def record_worker_heartbeat(
+    *,
+    last_success: bool,
+    cycle_duration_seconds: float,
+    metrics: dict,
+    error: str | None = None,
+) -> None:
+    """Persist the worker's latest liveness and cycle outcome for the operations view."""
+    with SessionLocal() as db:
+        heartbeat = db.scalar(
+            select(WorkerHeartbeat).where(WorkerHeartbeat.worker_name == "rss-worker")
+        )
+        now = datetime.now(timezone.utc)
+        if heartbeat is None:
+            heartbeat = WorkerHeartbeat(worker_name="rss-worker", last_seen_at=now)
+            db.add(heartbeat)
+        heartbeat.last_seen_at = now
+        if last_success:
+            heartbeat.last_success_at = now
+            heartbeat.last_error = None
+        else:
+            heartbeat.last_error = (error or "Worker cycle failed")[:4000]
+        heartbeat.cycle_duration_seconds = round(cycle_duration_seconds, 3)
+        heartbeat.metrics = metrics
+        db.commit()
+
+
+def run_once() -> dict:
+    """Run one worker cycle and persist its result, making failures observable."""
+    started = perf_counter()
+    metrics = {"sources_polled": 0, "editions_generated": 0}
+    try:
+        metrics["sources_polled"] = poll_due_sources()
+        metrics["editions_generated"] = generate_scheduled_editions()
+        record_worker_heartbeat(
+            last_success=True,
+            cycle_duration_seconds=perf_counter() - started,
+            metrics=metrics,
+        )
+    except Exception as exc:
+        logger.exception("Worker cycle failed")
+        record_worker_heartbeat(
+            last_success=False,
+            cycle_duration_seconds=perf_counter() - started,
+            metrics=metrics,
+            error=f"{type(exc).__name__}: {exc}",
+        )
+    return metrics
+
+
 def run() -> None:
     logger.info(
         "RSS and editions worker started; feed polling every 30 seconds; edition timezone=%s",
         EDITION_TIMEZONE,
     )
     while True:
-        try:
-            poll_due_sources()
-            generate_scheduled_editions()
-        except Exception:
-            logger.exception("Worker cycle failed")
+        run_once()
         time.sleep(30)
 
 
