@@ -567,6 +567,33 @@ function OperationsDashboard() {
   </section>;
 }
 
+function NationalEditionSettings() {
+  const blank = {country_code:"SE",country_name:"Sweden",language_code:"sv-SE",title:"The Daily Obstruction",slug:"sweden",timezone:"Europe/Stockholm",institution_sources:[],enabled:true,is_default:false};
+  const [rows,setRows] = useState<any[]>([]);
+  const [form,setForm] = useState<any>(blank);
+  const [selected,setSelected] = useState<number|null>(null);
+  const [directory,setDirectory] = useState("");
+  const [error,setError] = useState("");
+  const [busy,setBusy] = useState(false);
+  const load = async () => { const r=await fetch("/api/publication-editions"); if(!r.ok) throw new Error("Could not load editions"); const d=await r.json(); setRows(d); };
+  useEffect(()=>{void load().catch(e=>setError(e.message));},[]);
+  const choose=(p:any)=>{setSelected(p.id);setForm({...p});setDirectory((p.institution_sources||[]).map((x:any)=>[x.name,x.url,x.category||"government",x.notes||""].join(" | ")).join("\n"));};
+  const save=async(e:FormEvent)=>{e.preventDefault();setBusy(true);setError("");try{const institution_sources=directory.split("\n").map(x=>x.trim()).filter(Boolean).map(x=>{const [name,url,category="government",notes=""]=x.split("|").map(v=>v.trim());return {name,url,category,notes};});const r=await fetch(selected?"/api/publication-editions/"+selected:"/api/publication-editions",{method:selected?"PATCH":"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({...form,country_code:form.country_code.toUpperCase(),institution_sources})});const d=await r.json();if(!r.ok)throw new Error(d.detail||"Could not save edition");setSelected(d.id);await load();}catch(e){setError(e instanceof Error?e.message:"Save failed");}finally{setBusy(false);}};
+  return <section className="content source-page"><div className="heading"><div><div className="eyebrow">PUBLICATION IDENTITY · NATIONAL EDITIONS</div><h1>National editions</h1><p>Configure several country editions, each with its own title, language and public-institution research directory.</p></div><button className="primary-action" onClick={()=>{setSelected(null);setForm({...blank});setDirectory("");}}>+ Add edition</button></div>
+  {error&&<div className="source-error">{error}</div>}<div className="columns"><div className="panel"><div className="panel-head"><h3>Configured editions</h3></div>{rows.map(p=><button key={p.id} className="row-actions" onClick={()=>choose(p)}>{p.country_code} · {p.title} · {p.language_code}{p.is_default?" (default)":""}</button>)}</div>
+  <form className="panel source-form" onSubmit={save}><div className="form-grid">
+  <label>Country<input required value={form.country_name} onChange={e=>setForm({...form,country_name:e.target.value})}/></label>
+  <label>Country code<input required maxLength={2} value={form.country_code} onChange={e=>setForm({...form,country_code:e.target.value})}/></label>
+  <label>Language code<input required value={form.language_code} onChange={e=>setForm({...form,language_code:e.target.value})}/></label>
+  <label>Paper title<input required value={form.title} onChange={e=>setForm({...form,title:e.target.value})}/></label>
+  <label>URL slug<input required value={form.slug} onChange={e=>setForm({...form,slug:e.target.value})}/></label>
+  <label>Timezone<input required value={form.timezone} onChange={e=>setForm({...form,timezone:e.target.value})}/></label></div>
+  <label>Government and statistical institutions <span className="field-hint">One per line: Name | URL | category | notes</span><textarea rows={7} value={directory} onChange={e=>setDirectory(e.target.value)} placeholder={"National statistics office | https://… | statistics | Population, economy and labour\nParliament | https://… | legislation | Bills, votes and committees"}/></label>
+  <label><input type="checkbox" checked={form.enabled} onChange={e=>setForm({...form,enabled:e.target.checked})}/> Enabled</label><label><input type="checkbox" checked={form.is_default} onChange={e=>setForm({...form,is_default:e.target.checked})}/> Default edition</label>
+  <button className="primary-action" disabled={busy}>{busy?"Saving…":"Save national edition"}</button></form></div></section>;
+}
+
+
 export default function App() {
   if (window.location.pathname.startsWith('/paper')) return <PublicNewspaper />;
   const [active, setActive] = useState('Dashboard');
@@ -591,7 +618,7 @@ export default function App() {
     <main>
       <header className="topbar"><div className="crumb">Workspace <span>/</span> {active} <span>/</span> <b>{sub}</b></div><div className="tools"><div className="search"><Search size={15}/><input value={query} onChange={e=>setQuery(e.target.value)} placeholder="Search conflicts, sources..."/></div><span className="badge">DEVELOPMENT</span></div></header>
       <nav className="subnav">{(current?.subs??['General','Preferences']).map(item=><button key={item} className={sub===item?'current':''} onClick={()=>setSub(item)}>{item}</button>)}</nav>
-      {active==='Sources'?(sub==='Filtering rules'?<FilteringRules/>:<SourceManager tab={sub}/>):active==='Conflicts'?<ConflictWorkspace tab={sub}/>:active==='Research'?<ResearchWorkspace/>:active==='Editorial'?(sub==='Story drafts'||sub==='Review queue'?<StoryWorkspace tab={sub}/>:<EditorialWorkspace/>):active==='Publications'?<PublicationsWorkspace tab={sub}/>:active==='Dashboard'?<OperationsDashboard/>:<section className="content">
+      {active==='Sources'?(sub==='Filtering rules'?<FilteringRules/>:<SourceManager tab={sub}/>):active==='Conflicts'?<ConflictWorkspace tab={sub}/>:active==='Research'?<ResearchWorkspace/>:active==='Editorial'?(sub==='Story drafts'||sub==='Review queue'?<StoryWorkspace tab={sub}/>:<EditorialWorkspace/>):active==='Publications'?<PublicationsWorkspace tab={sub}/>:active==='Dashboard'?<OperationsDashboard/>:active==='Settings'?<NationalEditionSettings/>:<section className="content">
         <div className="heading"><div><div className="eyebrow">MONITORING WORKSPACE <span>•</span> EDITORIAL DESK</div><h1>{active==='Dashboard'?'Good evening.':active}</h1><p>{'Manage '+active.toLowerCase()+' across The Daily Obstruction.'}</p></div><button className="pipeline"><Activity size={15}/> Pipeline status <i/> Initialising</button></div>
         <div className="notice"><Sparkles size={18}/><div><b>Your editorial intelligence workspace</b><p>The monitoring pipeline is being built in stages. Sources can now be connected and their feeds collected automatically.</p></div><button onClick={()=>{setActive('Sources');setSub('All sources')}}>Manage sources <ArrowUpRight size={14}/></button></div>
         <div className="section-head"><div><h2>Monitoring overview</h2><p>Live metrics will appear as ingestion and analysis are enabled.</p></div><span className="period">TODAY <ChevronDown size={13}/></span></div>
