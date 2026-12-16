@@ -225,3 +225,19 @@ class WorkerHeartbeat(Base):
     last_error: Mapped[str | None] = mapped_column(Text)
     cycle_duration_seconds: Mapped[float | None] = mapped_column(nullable=True)
     metrics: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
+
+ 
+class PublicationEditionProfile(Base):
+    __tablename__ = "publication_edition_profiles"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    country_code: Mapped[str] = mapped_column(String(2), nullable=False, index=True)
+    country_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    language_code: Mapped[str] = mapped_column(String(20), nullable=False)
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    slug: Mapped[str] = mapped_column(String(80), unique=True, nullable=False)
+    timezone: Mapped[str] = mapped_column(String(80), default="Europe/Stockholm", nullable=False)
+    institution_sources: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    is_default: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
