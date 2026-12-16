@@ -36,6 +36,17 @@ def _iso(value):
     return value.isoformat() if value else None
 
 
+def find_existing_edition(db: Session, edition_type: str, start: datetime) -> Edition | None:
+    """Find current or legacy UTC-keyed editions for this local calendar period."""
+    local_date = start.astimezone(EDITION_TIMEZONE).date()
+    legacy_start = datetime.combine(local_date, time.min, tzinfo=timezone.utc)
+    candidates = db.scalars(select(Edition).where(
+        Edition.edition_type == edition_type,
+        Edition.period_start.in_({start, legacy_start}),
+    )).all()
+    return next((item for item in candidates if item.period_start == start), candidates[0] if candidates else None)
+
+
 def build_edition_content(db: Session, start: datetime, end: datetime, edition_type: str) -> dict:
     rows = db.execute(
         select(Conflict, SourceArticle, Source)
@@ -119,9 +130,7 @@ def _edition_out(item: Edition) -> dict:
 def generate_edition_record(db: Session, edition_type: str, requested_start: date | None = None) -> Edition:
     """Create or refresh an unpublished edition snapshot for a complete period."""
     start, end = edition_period(edition_type, requested_start)
-    existing = db.scalar(select(Edition).where(
-        Edition.edition_type == edition_type, Edition.period_start == start
-    ))
+    existing = find_existing_edition(db, edition_type, start)
     if existing and existing.status == "published":
         raise HTTPException(409, "This edition is already published and cannot be regenerated")
     content = build_edition_content(db, start, end, edition_type)
@@ -137,6 +146,8 @@ def generate_edition_record(db: Session, edition_type: str, requested_start: dat
         f"{content['conflicts_in_period']} tracked conflicts."
     )
     if existing:
+        # Migrate an unpublished pre-timezone edition to the configured local period.
+        existing.period_start = start
         existing.period_end, existing.title, existing.summary = end, title, summary
         existing.content, existing.generated_at = content, datetime.now(timezone.utc)
         edition = existing

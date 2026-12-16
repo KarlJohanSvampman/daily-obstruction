@@ -6,7 +6,7 @@ from sqlalchemy import or_, select
 
 from app.api import refresh_source
 from app.core.database import SessionLocal
-from app.editions import EDITION_TIMEZONE, edition_period, generate_edition_record
+from app.editions import EDITION_TIMEZONE, edition_period, find_existing_edition, generate_edition_record
 from app.models import Edition, Source
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -60,10 +60,7 @@ def generate_scheduled_editions(now: datetime | None = None) -> int:
     with SessionLocal() as db:
         for edition_type, period_date in scheduled_edition_periods(now):
             start, _ = edition_period(edition_type, period_date)
-            existing = db.scalar(select(Edition.id).where(
-                Edition.edition_type == edition_type,
-                Edition.period_start == start,
-            ))
+            existing = find_existing_edition(db, edition_type, start)
             if existing is not None:
                 continue
             try:
