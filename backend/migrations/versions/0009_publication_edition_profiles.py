@@ -1,7 +1,7 @@
 """Add multi-national publication edition profiles."""
 from alembic import op
 import sqlalchemy as sa
-revision = "0009_publication_edition_profiles"
+revision = "0009_national_editions"
 down_revision = "0008_worker_heartbeats"
 branch_labels = None
 depends_on = None
