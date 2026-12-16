@@ -136,7 +136,13 @@ def run() -> None:
         EDITION_TIMEZONE,
     )
     while True:
-        run_once()
+        try:
+            run_once()
+        except Exception:
+            # Keep the process alive even when the database is unavailable and
+            # the heartbeat itself cannot be persisted; Docker can then restart
+            # it only for genuine process exits, not transient DB outages.
+            logger.exception("Worker cycle and heartbeat persistence failed")
         time.sleep(30)
 
 
