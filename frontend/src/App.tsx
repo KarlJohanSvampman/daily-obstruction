@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
+import PublicNewspaper from './PublicNewspaper';
 import { Activity, ArrowDownRight, ArrowUpRight, BarChart3, BookOpen, Check, ChevronDown, CircleHelp, FileText, Globe2, LayoutDashboard, Newspaper, Plus, RefreshCw, Rss, Search, Settings2, ShieldAlert, Sparkles, Trash2, TrendingUp, Users, Waves, X } from 'lucide-react';
 
 type Source = { id:number; name:string; feed_url:string; publisher:string|null; language:string; category:string|null; enabled:boolean; polling_interval_minutes:number; last_fetched_at:string|null; last_success_at:string|null; last_error:string|null; created_at:string };
@@ -515,6 +516,7 @@ function PublicationsWorkspace({tab}:{tab:string}) {
 
 
 export default function App() {
+  if (window.location.pathname.startsWith('/paper')) return <PublicNewspaper />;
   const [active, setActive] = useState('Dashboard');
   const [sub, setSub] = useState('Overview');
   const [query, setQuery] = useState('');
