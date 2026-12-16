@@ -71,3 +71,26 @@ GitHub Actions runs the backend migration/tests and frontend checks on pull requ
 12. Evaluation and optimisation
 
 See `docs/PRODUCT_AND_TECHNICAL_PLAN.md`, `docs/ARCHITECTURE_DECISIONS.md` and `docs/M1_ACCEPTANCE.md`.
+
+## Isolated demo environment (preloaded content)
+
+The demo uses a **separate Docker Compose project, database and named volumes**. It does not seed or overwrite your normal development database.
+
+In PowerShell, from the repository root:
+
+```powershell
+Copy-Item .env.demo.example .env.demo
+docker compose --env-file .env.demo -p daily-obstruction-demo up --build -d
+docker compose --env-file .env.demo -p daily-obstruction-demo exec backend alembic upgrade head
+docker compose --env-file .env.demo -p daily-obstruction-demo exec backend python -m app.seed_demo
+```
+
+Open the demo newspaper at **http://localhost:8081/paper** and the editorial workspace at **http://localhost:8081/**. The demo seeds three fictional conflicts, nine sample monitored articles from three clearly labelled demo outlets, three published stories with source registers and editorial history, and published daily and weekly editions. It uses reserved `example.test` links and every story and edition is marked as illustrative demo material; none of it is real reporting. Demo RSS sources are disabled so the worker will not attempt to poll placeholder feeds.
+
+The seed command is idempotent: running it again does not duplicate the sample dataset. To reset **only the demo database and its data**, stop the demo stack and remove its volumes:
+
+```powershell
+docker compose --env-file .env.demo -p daily-obstruction-demo down -v
+```
+
+Then repeat the launch, migration and seed commands. The separate project name is important: do not use `-p daily-obstruction-demo` for your normal development stack.
