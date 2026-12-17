@@ -130,6 +130,11 @@ class ResearchEvidence(Base):
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     reliability: Mapped[int] = mapped_column(Integer, default=3, nullable=False)
     limitations: Mapped[str | None] = mapped_column(Text)
+    source_content: Mapped[str | None] = mapped_column(Text)
+    retrieved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    content_hash: Mapped[str | None] = mapped_column(String(64))
+    content_type: Mapped[str | None] = mapped_column(String(160))
+    http_status: Mapped[int | None] = mapped_column(Integer)
     added_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
 

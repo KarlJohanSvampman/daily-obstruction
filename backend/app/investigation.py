@@ -104,7 +104,7 @@ class OpenAICompatibleProvider:
             "Identify relevant missing context and concrete research tasks; an institution directory is not evidence that its data has been retrieved. "
             "Coverage volume is not importance. Do not equate media attention with newsworthiness. "
             "Return one JSON object with keys: summary, claims, omissions, perspectives, research_tasks, "
-            "uncertainties, newsworthiness. claims is an array of objects {text, article_ids, caveat}; "
+            "uncertainties, newsworthiness. claims is an array of objects {text, article_ids, evidence_ids, caveat}; "
             "omissions and perspectives are arrays of strings; research_tasks is an array of "
             "{question, institution_names, why_it_matters}; uncertainties is an array of strings; "
             "newsworthiness is {score, rationale}. Score may be null or 0-100 and must explain its basis."
@@ -171,6 +171,7 @@ def validate_analysis(result: dict, snapshot: dict) -> dict:
     if not isinstance(result, dict):
         raise ProviderError("Provider response must be a JSON object")
     article_ids = {item["id"] for item in snapshot.get("articles", [])}
+    evidence_ids = {item["id"] for item in snapshot.get("existing_evidence", []) if item.get("id") is not None}
     institutions = {item["name"] for item in (snapshot.get("edition") or {}).get("institution_sources", [])}
     claims = result.get("claims", [])
     tasks = result.get("research_tasks", [])
@@ -186,6 +187,7 @@ def validate_analysis(result: dict, snapshot: dict) -> dict:
         safe_claims.append({
             "text": claim["text"][:4000],
             "article_ids": [item for item in refs if item in article_ids],
+            "evidence_ids": [item for item in claim.get("evidence_ids", []) if item in evidence_ids] if isinstance(claim.get("evidence_ids", []), list) else [],
             "caveat": str(claim.get("caveat") or "")[:2000],
         })
     safe_tasks = []
@@ -268,9 +270,11 @@ def build_snapshot(db: Session, conflict_id: int, profile_id: int | None = None)
             "resources_and_constraints": item.resources_and_constraints,
         } for item in parties],
         "existing_evidence": [{
-            "claim": item.claim, "source_title": item.source_title,
+            "id": item.id, "claim": item.claim, "source_title": item.source_title,
             "source_url": item.source_url, "publisher": item.publisher,
             "category": item.category, "limitations": item.limitations,
+            "source_content": item.source_content, "retrieved_at": item.retrieved_at.isoformat() if item.retrieved_at else None,
+            "content_hash": item.content_hash, "content_type": item.content_type,
         } for item in evidence],
         "previous_newsworthiness_assessment": None if assessment is None else {
             "score": assessment.score, "rationale": assessment.rationale,
