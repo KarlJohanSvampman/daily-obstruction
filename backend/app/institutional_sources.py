@@ -1,14 +1,15 @@
 """Safe, auditable retrieval of official institutional source pages."""
 import hashlib
+import http.client
 import ipaddress
 import json
 import logging
 import socket
+import ssl
 from datetime import datetime, timezone
 from html.parser import HTMLParser
 from urllib.parse import urlparse
 
-import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -66,7 +67,7 @@ def extract_text(content: bytes, content_type: str) -> str:
     return text[:MAX_TEXT_CHARS]
 
 
-def validate_public_https_url(url: str) -> str:
+def validate_public_https_url(url: str) -> tuple[str, str]:
     parsed = urlparse(url)
     if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
         raise ValueError("Only absolute HTTPS institution URLs are allowed")
@@ -74,7 +75,7 @@ def validate_public_https_url(url: str) -> str:
         raise ValueError("Institution URL must use HTTPS port 443")
     host = parsed.hostname.rstrip(".").lower()
     try:
-        addresses = {item[4][0] for item in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)}
+        addresses = sorted({item[4][0] for item in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)})
     except OSError as exc:
         raise ValueError("Institution hostname could not be resolved") from exc
     if not addresses:
@@ -82,39 +83,64 @@ def validate_public_https_url(url: str) -> str:
     for address in addresses:
         if not ipaddress.ip_address(address).is_global:
             raise ValueError("Institution hostname resolves to a non-public network address")
-    return host
+    return host, addresses[0]
+
+
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    """Connect to the already-validated IP while retaining hostname TLS verification."""
+    def __init__(self, host: str, address: str):
+        super().__init__(host, 443, timeout=15, context=ssl.create_default_context())
+        self.pinned_address = address
+
+    def connect(self):
+        raw = socket.create_connection((self.pinned_address, self.port), self.timeout)
+        self.sock = self._context.wrap_socket(raw, server_hostname=self.host)
 
 
 def fetch_official_source(url: str) -> dict:
-    """Fetch one public HTTPS page, without redirects, proxies, or unbounded bodies."""
-    host = validate_public_https_url(url)
-    headers = {"User-Agent": "TheDailyObstructionResearchBot/1.0 (+source attribution)",
-               "Accept": "text/html,text/plain,application/json,application/xml,text/xml"}
-    with httpx.Client(timeout=15.0, follow_redirects=False, trust_env=False, headers=headers) as client:
-        with client.stream("GET", url) as response:
-            if response.status_code in {301, 302, 303, 307, 308}:
-                raise ValueError("Redirects are not followed; add the final official URL to the institution directory")
-            response.raise_for_status()
-            content_type = response.headers.get("content-type", "").split(";")[0].strip().lower()
-            if content_type not in ALLOWED_TYPES:
-                raise ValueError(f"Unsupported source content type: {content_type or 'unknown'}")
-            declared = response.headers.get("content-length")
-            if declared and int(declared) > MAX_SOURCE_BYTES:
+    """Fetch one public HTTPS page using a DNS-pinned IP and a verified TLS hostname."""
+    host, address = validate_public_https_url(url)
+    parsed = urlparse(url)
+    target = parsed.path or "/"
+    if parsed.query:
+        target += "?" + parsed.query
+    connection = _PinnedHTTPSConnection(host, address)
+    try:
+        connection.request("GET", target, headers={
+            "User-Agent": "TheDailyObstructionResearchBot/1.0 (+source attribution)",
+            "Accept": "text/html,text/plain,application/json,application/xml,text/xml",
+            "Connection": "close",
+        })
+        response = connection.getresponse()
+        if response.status in {301, 302, 303, 307, 308}:
+            raise ValueError("Redirects are not followed; add the final official URL to the institution directory")
+        if response.status < 200 or response.status >= 300:
+            raise ValueError(f"Institution server returned HTTP {response.status}")
+        content_type = response.getheader("content-type", "").split(";")[0].strip().lower()
+        if content_type not in ALLOWED_TYPES:
+            raise ValueError(f"Unsupported source content type: {content_type or 'unknown'}")
+        declared = response.getheader("content-length")
+        if declared and int(declared) > MAX_SOURCE_BYTES:
+            raise ValueError("Institution page exceeds the retrieval size limit")
+        chunks = []
+        size = 0
+        while True:
+            chunk = response.read(65536)
+            if not chunk:
+                break
+            size += len(chunk)
+            if size > MAX_SOURCE_BYTES:
                 raise ValueError("Institution page exceeds the retrieval size limit")
-            chunks = []
-            size = 0
-            for chunk in response.iter_bytes():
-                size += len(chunk)
-                if size > MAX_SOURCE_BYTES:
-                    raise ValueError("Institution page exceeds the retrieval size limit")
-                chunks.append(chunk)
-            raw = b"".join(chunks)
-            text = extract_text(raw, content_type)
-            if len(text.strip()) < 80:
-                raise ValueError("Institution page did not contain enough readable text")
-            return {"host": host, "content_type": content_type, "http_status": response.status_code,
-                    "content": text, "content_hash": hashlib.sha256(raw).hexdigest(),
-                    "retrieved_at": datetime.now(timezone.utc)}
+            chunks.append(chunk)
+        raw = b"".join(chunks)
+        text = extract_text(raw, content_type)
+        if len(text.strip()) < 80:
+            raise ValueError("Institution page did not contain enough readable text")
+        return {"host": host, "content_type": content_type, "http_status": response.status,
+                "content": text, "content_hash": hashlib.sha256(raw).hexdigest(),
+                "retrieved_at": datetime.now(timezone.utc)}
+    finally:
+        connection.close()
 
 
 @router.post("/conflicts/{conflict_id}/research/retrieve")
