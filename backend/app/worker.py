@@ -9,6 +9,7 @@ from app.api import refresh_source
 from app.core.database import SessionLocal
 from app.editions import EDITION_TIMEZONE, edition_period, find_existing_edition, generate_edition_record
 from app.models import Edition, Source, WorkerHeartbeat
+from app.conflicts import auto_discover_conflicts
 from app.investigation import process_queued_investigations
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -111,9 +112,11 @@ def record_worker_heartbeat(
 def run_once() -> dict:
     """Run one worker cycle and persist its result, making failures observable."""
     started = perf_counter()
-    metrics = {"sources_polled": 0, "editions_generated": 0, "investigations_processed": 0}
+    metrics = {"sources_polled": 0, "provisional_conflicts_discovered": 0, "editions_generated": 0, "investigations_processed": 0}
     try:
         metrics["sources_polled"] = poll_due_sources()
+        with SessionLocal() as db:
+            metrics["provisional_conflicts_discovered"] = auto_discover_conflicts(db)
         metrics["editions_generated"] = generate_scheduled_editions()
         metrics["investigations_processed"] = process_queued_investigations()
         record_worker_heartbeat(

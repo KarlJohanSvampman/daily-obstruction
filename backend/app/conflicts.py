@@ -99,6 +99,80 @@ def build_candidate_groups(articles: list[dict], threshold: float = 0.30) -> lis
     return groups
 
 
+def auto_discover_conflicts(db: Session, limit: int = 250) -> int:
+    """
+    Convert cross-publisher article clusters into provisional review candidates.
+    This never merges into an existing conflict or marks a candidate as confirmed.
+    """
+    limit = min(max(limit, 2), 500)
+    rows = db.execute(
+        select(SourceArticle, Source.name)
+        .join(Source, Source.id == SourceArticle.source_id)
+        .where(
+            SourceArticle.filter_status != "excluded",
+            ~SourceArticle.conflict_links.any(),
+        )
+        .order_by(SourceArticle.published_at.desc().nullslast(), SourceArticle.id.desc())
+        .limit(limit)
+    ).all()
+    articles = [{
+        "id": article.id,
+        "title": article.title,
+        "url": article.canonical_url,
+        "summary": article.summary,
+        "published_at": article.published_at,
+        "source_id": article.source_id,
+        "source_name": source_name,
+    } for article, source_name in rows]
+
+    created_conflicts: list[int] = []
+    for group in build_candidate_groups(articles):
+        group_articles = group["articles"]
+        source_ids = {article["source_id"] for article in group_articles}
+        # A multi-article cluster from one publisher is not independent coverage.
+        if len(source_ids) < 2:
+            continue
+        article_ids = [article["id"] for article in group_articles]
+        # Recheck the unique one-conflict-per-article invariant before inserting.
+        already_linked = set(db.scalars(
+            select(ConflictArticle.article_id).where(ConflictArticle.article_id.in_(article_ids))
+        ).all())
+        article_ids = [article_id for article_id in article_ids if article_id not in already_linked]
+        if len(article_ids) < 2:
+            continue
+        conflict = Conflict(
+            title=group["lead_title"][:300],
+            description=(
+                "Automatically discovered provisional topic cluster. "
+                f"Shared terms: {', '.join(group['matching_terms'])}. "
+                f"Matched {len(article_ids)} articles from {len(source_ids)} monitored publishers. "
+                "This is a discovery suggestion, not a confirmed conflict; review the linked reporting."
+            ),
+            status="review",
+        )
+        db.add(conflict)
+        db.flush()
+        for article_id in article_ids:
+            db.add(ConflictArticle(
+                conflict_id=conflict.id,
+                article_id=article_id,
+                match_method="auto_candidate",
+                match_score=group["confidence"],
+            ))
+        created_conflicts.append(conflict.id)
+
+    if not created_conflicts:
+        return 0
+    db.commit()
+    for conflict_id in created_conflicts:
+        try:
+            enqueue_for_all_editions(db, conflict_id)
+        except Exception:
+            db.rollback()
+            # Keep the provisional discovery even if AI queueing is temporarily unavailable.
+    return len(created_conflicts)
+
+
 def _conflict_out(conflict: Conflict) -> dict:
     links = sorted(conflict.article_links, key=lambda link: link.linked_at, reverse=True)
     return {
