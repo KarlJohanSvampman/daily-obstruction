@@ -8,7 +8,7 @@ const nav = [
   { label: 'Dashboard', icon: LayoutDashboard, subs: ['Overview', 'Pipeline activity'] },
   { label: 'Sources', icon: Rss, subs: ['All sources', 'Feed health', 'Filtering rules'] },
   { label: 'Conflicts', icon: ShieldAlert, subs: ['All conflicts', 'Candidate groups', 'Attention discrepancy', 'Underreported'] },
-  { label: 'Research', icon: Globe2, subs: ['Research queue', 'Statistics', 'Historical context'] },
+  { label: 'Research', icon: Globe2, subs: ['Research queue', 'AI investigations', 'Statistics', 'Historical context'] },
   { label: 'Editorial', icon: FileText, subs: ['Story drafts', 'Review queue', 'Research briefs', 'Assessments', 'Instructions'] },
   { label: 'Publications', icon: Newspaper, subs: ['Articles', 'Daily editions', 'Weekly editions'] },
 ];
@@ -223,6 +223,94 @@ function ResearchWorkspace(){
   </section>;
 }
 
+
+
+type InvestigationJob = {
+  id:number; conflict_id:number; profile_id:number|null; status:string; attempts:number;
+  result:any; last_error:string|null; created_at:string; started_at:string|null; completed_at:string|null;
+};
+function InvestigationWorkspace(){
+  const [conflicts,setConflicts]=useState<ResearchConflict[]>([]);
+  const [editions,setEditions]=useState<any[]>([]);
+  const [selected,setSelected]=useState<number|''>('');
+  const [profileId,setProfileId]=useState<number|''>('');
+  const [jobs,setJobs]=useState<InvestigationJob[]>([]);
+  const [provider,setProvider]=useState<any>(null);
+  const [loading,setLoading]=useState(true);
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState('');
+  const [notice,setNotice]=useState('');
+  const load=async()=>{
+    try{
+      const [cr,er,sr]=await Promise.all([fetch('/api/conflicts'),fetch('/api/publication-editions'),fetch('/api/investigations/status')]);
+      if(!cr.ok||!er.ok||!sr.ok)throw new Error('Could not load investigation workspace');
+      const [cs,es,ss]=await Promise.all([cr.json(),er.json(),sr.json()]);
+      setConflicts(cs);setEditions(es.filter((x:any)=>x.enabled));setProvider(ss.provider);
+      setSelected(old=>old&&cs.some((x:ResearchConflict)=>x.id===old)?old:(cs[0]?.id??''));
+    }catch(e){setError(e instanceof Error?e.message:'Request failed');}
+    finally{setLoading(false);}
+  };
+  const loadJobs=async(id:number)=>{
+    const r=await fetch('/api/conflicts/'+id+'/investigations');
+    if(!r.ok)throw new Error('Could not load investigation history');
+    setJobs(await r.json());
+  };
+  useEffect(()=>{void load();},[]);
+  useEffect(()=>{if(selected){void loadJobs(selected).catch(e=>setError(e.message));}else setJobs([]);},[selected]);
+  useEffect(()=>{
+    if(!selected)return;
+    const timer=window.setInterval(()=>{void loadJobs(selected).catch(()=>{});},15000);
+    return()=>window.clearInterval(timer);
+  },[selected]);
+  const queue=async()=>{
+    if(!selected)return;
+    setBusy(true);setError('');setNotice('');
+    try{
+      const suffix=profileId?'?profile_id='+profileId:'';
+      const r=await fetch('/api/conflicts/'+selected+'/investigations'+suffix,{method:'POST'});
+      const data=await r.json();if(!r.ok)throw new Error(data.detail||'Could not queue investigation');
+      await loadJobs(selected);
+      setNotice(data.status==='completed'?'Existing completed analysis found.':'Investigation queued. The background worker will process it when an AI provider is configured.');
+    }catch(e){setError(e instanceof Error?e.message:'Queue request failed');}
+    finally{setBusy(false);}
+  };
+  const selectedConflict=conflicts.find(c=>c.id===selected);
+  const completed=jobs.filter(j=>j.status==='completed').length;
+  const queued=jobs.filter(j=>j.status==='queued'||j.status==='running').length;
+  const renderList=(title:string,items:any[],empty:string)=> <div className="investigation-section"><h4>{title}</h4>{items?.length?<ul>{items.map((item:any,i)=><li key={i}>{typeof item==='string'?item:item.text||item.question||JSON.stringify(item)}</li>)}</ul>:<p className="research-empty">{empty}</p>}</div>;
+  if(loading)return <section className="content"><div className="panel source-empty">Loading AI investigations…</div></section>;
+  return <section className="content source-page investigation-page">
+    <div className="heading"><div><div className="eyebrow">CONFLICT INTELLIGENCE <span>•</span> AI INVESTIGATION</div><h1>AI investigations</h1><p>Evidence-led scrutiny of monitored reporting: claims, omissions, competing perspectives and unanswered questions.</p></div><button className="pipeline"><i className={provider?.configured?'is-online':'is-stale'}/>{provider?.configured?'AI provider ready':'AI provider not configured'}</button></div>
+    {error&&<div className="source-error"><span>{error}</span><button onClick={()=>setError('')}><X size={14}/></button></div>}
+    {notice&&<div className="story-notice"><Check size={14}/>{notice}</div>}
+    <div className="research-select investigation-controls">
+      <label>Tracked conflict<select value={selected} onChange={e=>setSelected(e.target.value?Number(e.target.value):'')}><option value="">Choose a conflict</option>{conflicts.map(c=><option key={c.id} value={c.id}>{c.title}</option>)}</select></label>
+      <label>National edition<select value={profileId} onChange={e=>setProfileId(e.target.value?Number(e.target.value):'')}><option value="">Generic analysis</option>{editions.map(e=><option key={e.id} value={e.id}>{e.title} · {e.country_code}</option>)}</select></label>
+      <button className="primary-action" disabled={!selected||busy} onClick={()=>void queue()}><Sparkles size={14}/>{busy?'Queuing…':'Run / queue analysis'}</button>
+    </div>
+    {!selected?<div className="panel source-empty"><b>No tracked conflicts yet</b><span>Confirm a conflict first; investigations are attached to a conflict and its original reporting.</span></div>:<>
+      <div className="source-summary"><div><strong>{jobs.length}</strong><span>Investigation snapshots</span></div><div><strong>{queued}</strong><span>Queued / running</span></div><div><strong>{completed}</strong><span>Completed</span></div><div><strong>{provider?.configured?'Ready':'Offline'}</strong><span>AI provider</span></div></div>
+      {!provider?.configured&&<div className="edition-caveat"><ShieldAlert size={15}/><div><b>Analysis is queued, not simulated</b><p>Configure AI_API_BASE_URL, AI_API_KEY and AI_MODEL in your .env file, then restart the stack. Until then, jobs remain queued and no placeholder analysis is shown.</p></div></div>}
+      <div className="panel investigation-history"><div className="panel-head"><div><h3>{selectedConflict?.title}</h3><p>Analysis history · latest snapshots first. Refreshes automatically every 15 seconds.</p></div><button onClick={()=>void loadJobs(selected)}><RefreshCw size={13}/> Refresh</button></div>
+        {!jobs.length?<div className="source-empty">No investigation snapshots yet. New conflicts are queued automatically; you can also queue one above.</div>:jobs.map(job=><article className="investigation-job" key={job.id}>
+          <div className="investigation-job-head"><div><span className={'story-status '+(job.status==='completed'?'published':job.status==='failed'?'rejected':'draft')}>{job.status}</span><b>Investigation #{job.id}</b><small>{job.profile_id?'National edition profile #'+job.profile_id:'Generic edition'} · {new Date(job.created_at).toLocaleString()}</small></div><span>{job.attempts} attempt{job.attempts===1?'':'s'}</span></div>
+          {job.last_error&&<div className="ops-error"><b>Processing error</b><p>{job.last_error}</p></div>}
+          {job.result&&<div className="investigation-result">
+            <div className="investigation-summary"><h4>Summary</h4><p>{job.result.summary||'No summary returned.'}</p>{job.result.newsworthiness?.score!==null&&job.result.newsworthiness?.score!==undefined&&<span className="period">AI newsworthiness signal: {job.result.newsworthiness.score}/100</span>}<small>{job.result.model||'AI model'} · {job.result.generated_at?new Date(job.result.generated_at).toLocaleString():''}</small></div>
+            {renderList('Claims identified',job.result.claims,'No explicit claims were extracted.')}
+            {renderList('Missing context / omissions',job.result.omissions,'No omissions recorded.')}
+            {renderList('Perspectives to include',job.result.perspectives,'No additional perspectives recorded.')}
+            <div className="investigation-section"><h4>Research tasks</h4>{job.result.research_tasks?.length?job.result.research_tasks.map((task:any,i:number)=><article key={i}><b>{task.question}</b><p>{task.why_it_matters}</p>{task.institution_names?.length>0&&<small>Potential institutions: {task.institution_names.join(', ')} (research leads, not sources already checked)</small>}</article>):<p className="research-empty">No research tasks recorded.</p>}</div>
+            {renderList('Uncertainties',job.result.uncertainties,'No uncertainty notes returned.')}
+            <div className="investigation-section"><h4>Original reporting supplied to this analysis</h4>{job.result.source_index?.length?job.result.source_index.map((source:any)=><p key={source.article_id}><a href={source.url} target="_blank" rel="noreferrer">{source.title||'Original article'} <ArrowUpRight size={12}/></a><small>{source.publisher} · article #{source.article_id}</small></p>):<p className="research-empty">No source index supplied.</p>}</div>
+            <p className="coverage-note">{job.result.newsworthiness?.caveat||'AI analysis is provisional. Media coverage is not a measure of real-world importance.'}</p>
+          </div>}
+        </article>)}
+      </div>
+      <p className="coverage-note">Scope: this version analyses stored article metadata and summaries plus existing research notes. The institutional directory is a set of research leads only; this milestone does not yet retrieve official datasets or verify institutional websites.</p>
+    </>}
+  </section>;
+}
 
 type EditorialBrief = {
   conflict_id:number; conflict_title:string; generated_at:string; research_status:string;
@@ -618,7 +706,7 @@ export default function App() {
     <main>
       <header className="topbar"><div className="crumb">Workspace <span>/</span> {active} <span>/</span> <b>{sub}</b></div><div className="tools"><div className="search"><Search size={15}/><input value={query} onChange={e=>setQuery(e.target.value)} placeholder="Search conflicts, sources..."/></div><span className="badge">DEVELOPMENT</span></div></header>
       <nav className="subnav">{(current?.subs??['General','Preferences']).map(item=><button key={item} className={sub===item?'current':''} onClick={()=>setSub(item)}>{item}</button>)}</nav>
-      {active==='Sources'?(sub==='Filtering rules'?<FilteringRules/>:<SourceManager tab={sub}/>):active==='Conflicts'?<ConflictWorkspace tab={sub}/>:active==='Research'?<ResearchWorkspace/>:active==='Editorial'?(sub==='Story drafts'||sub==='Review queue'?<StoryWorkspace tab={sub}/>:<EditorialWorkspace/>):active==='Publications'?<PublicationsWorkspace tab={sub}/>:active==='Dashboard'?<OperationsDashboard/>:active==='Settings'?<NationalEditionSettings/>:<section className="content">
+      {active==='Sources'?(sub==='Filtering rules'?<FilteringRules/>:<SourceManager tab={sub}/>):active==='Conflicts'?<ConflictWorkspace tab={sub}/>:active==='Research'?(sub==='AI investigations'?<InvestigationWorkspace/>:<ResearchWorkspace/>):active==='Editorial'?(sub==='Story drafts'||sub==='Review queue'?<StoryWorkspace tab={sub}/>:<EditorialWorkspace/>):active==='Publications'?<PublicationsWorkspace tab={sub}/>:active==='Dashboard'?<OperationsDashboard/>:active==='Settings'?<NationalEditionSettings/>:<section className="content">
         <div className="heading"><div><div className="eyebrow">MONITORING WORKSPACE <span>•</span> EDITORIAL DESK</div><h1>{active==='Dashboard'?'Good evening.':active}</h1><p>{'Manage '+active.toLowerCase()+' across The Daily Obstruction.'}</p></div><button className="pipeline"><Activity size={15}/> Pipeline status <i/> Initialising</button></div>
         <div className="notice"><Sparkles size={18}/><div><b>Your editorial intelligence workspace</b><p>The monitoring pipeline is being built in stages. Sources can now be connected and their feeds collected automatically.</p></div><button onClick={()=>{setActive('Sources');setSub('All sources')}}>Manage sources <ArrowUpRight size={14}/></button></div>
         <div className="section-head"><div><h2>Monitoring overview</h2><p>Live metrics will appear as ingestion and analysis are enabled.</p></div><span className="period">TODAY <ChevronDown size={13}/></span></div>
