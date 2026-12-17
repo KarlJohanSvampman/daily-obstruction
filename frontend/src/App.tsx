@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import PublicNewspaper from './PublicNewspaper';
+import { FEED_CATALOG } from './feedCatalog';
 import { Activity, ArrowDownRight, ArrowUpRight, BarChart3, BookOpen, Check, ChevronDown, CircleHelp, FileText, Globe2, LayoutDashboard, Newspaper, Plus, RefreshCw, Rss, Search, Settings2, ShieldAlert, Sparkles, Trash2, TrendingUp, Users, Waves, X } from 'lucide-react';
 
 type Source = { id:number; name:string; feed_url:string; publisher:string|null; language:string; category:string|null; enabled:boolean; polling_interval_minutes:number; last_fetched_at:string|null; last_success_at:string|null; last_error:string|null; created_at:string };
@@ -18,19 +19,57 @@ function SourceManager({tab}:{tab:string}) {
   const [loading,setLoading] = useState(true);
   const [error,setError] = useState('');
   const [showForm,setShowForm] = useState(false);
+  const [showBulk,setShowBulk] = useState(false);
   const [busy,setBusy] = useState<number|null>(null);
+  const [bulkBusy,setBulkBusy] = useState(false);
   const [articles,setArticles] = useState<Record<number,Article[]>>({});
+  const [customUrls,setCustomUrls] = useState('');
+  const [bulkReport,setBulkReport] = useState<any>(null);
+  const categories=[...new Set(FEED_CATALOG.map(feed=>feed.category))];
+  const [selectedCategories,setSelectedCategories]=useState<string[]>(categories);
+  const selectedCatalog=FEED_CATALOG.filter(feed=>selectedCategories.includes(feed.category));
   const [form,setForm] = useState({name:'',feed_url:'',publisher:'',language:'en',category:'',polling_interval_minutes:30});
   const load = async () => { setLoading(true); try { const r=await fetch('/api/sources'); if(!r.ok) throw new Error('Could not load sources'); setSources(await r.json()); setError(''); } catch(e) { setError(e instanceof Error?e.message:'Request failed'); } finally { setLoading(false); } };
   useEffect(()=>{ void load(); },[]);
   const create = async (e:FormEvent) => { e.preventDefault(); setBusy(-1); try { const r=await fetch('/api/sources',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(form)}); const data=await r.json(); if(!r.ok) throw new Error(data.detail||'Could not add source'); setForm({name:'',feed_url:'',publisher:'',language:'en',category:'',polling_interval_minutes:30}); setShowForm(false); await load(); } catch(e) { setError(e instanceof Error?e.message:'Request failed'); } finally { setBusy(null); } };
+  const importItems=async(items:any[])=>{
+    if(!items.length){setError('No feed URLs were found to import.');return;}
+    setBulkBusy(true);setError('');setBulkReport(null);
+    try{
+      const r=await fetch('/api/sources/bulk',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({items})});
+      const data=await r.json();if(!r.ok)throw new Error(data.detail||'Bulk import failed');
+      setBulkReport(data);await load();
+    }catch(e){setError(e instanceof Error?e.message:'Bulk import failed');}
+    finally{setBulkBusy(false);}
+  };
+  const importCatalogue=()=>void importItems(selectedCatalog.map(feed=>({name:feed.name,publisher:feed.name,feed_url:feed.url,language:'en',category:feed.category,polling_interval_minutes:30,enabled:true})));
+  const importPasted=()=>{
+    const items=customUrls.split(/\r?\n/).flatMap(line=>{
+      const matches=line.match(/https?:\/\/[^\s`|)]+/g)||[];
+      return matches.map(raw=>{
+        const url=raw.replace(/[.,;]+$/,'');
+        let name=url;try{name=new URL(url).hostname.replace(/^www\./,'');}catch{}
+        return {name,publisher:name,feed_url:url,language:'en',category:'Imported list',polling_interval_minutes:30,enabled:true};
+      });
+    });
+    void importItems(items);
+  };
   const refresh = async (id:number) => { setBusy(id); try { const r=await fetch('/api/sources/'+id+'/refresh',{method:'POST'}); const data=await r.json(); if(!r.ok) throw new Error(data.detail||'Refresh failed'); if(data.status==='error') throw new Error(data.message||'Feed refresh failed'); await load(); } catch(e) { setError(e instanceof Error?e.message:'Refresh failed'); await load(); } finally { setBusy(null); } };
   const toggle = async (s:Source) => { setBusy(s.id); try { const r=await fetch('/api/sources/'+s.id,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({enabled:!s.enabled})}); if(!r.ok) throw new Error('Could not update source'); await load(); } catch(e) { setError(e instanceof Error?e.message:'Update failed'); } finally { setBusy(null); } };
   const remove = async (s:Source) => { if(!window.confirm('Delete '+s.name+' and its stored feed articles?')) return; setBusy(s.id); try { const r=await fetch('/api/sources/'+s.id,{method:'DELETE'}); if(!r.ok) throw new Error('Could not delete source'); await load(); } catch(e) { setError(e instanceof Error?e.message:'Delete failed'); } finally { setBusy(null); } };
   const showArticles = async (id:number) => { if(articles[id]) { setArticles(old=>{const copy={...old};delete copy[id];return copy;}); return; } try { const r=await fetch('/api/sources/'+id+'/articles?limit=8'); if(!r.ok) throw new Error('Could not load articles'); const data:Article[]=await r.json(); setArticles(old=>({...old,[id]:data})); } catch(e) { setError(e instanceof Error?e.message:'Request failed'); } };
   const visible = sources;
   return <section className="content source-page">
-    <div className="heading"><div><div className="eyebrow">MONITORING <span>•</span> RSS INGESTION</div><h1>{tab==='Feed health'?'Feed health':'News sources'}</h1><p>{tab==='Feed health'?'Monitor polling, successful fetches and source errors.':'Connect trusted reporting sources. Articles are retained with their original attribution and links.'}</p></div><button className="primary-action" onClick={()=>setShowForm(v=>!v)}><Plus size={15}/>{showForm?'Close form':'Add source'}</button></div>
+    <div className="heading"><div><div className="eyebrow">MONITORING <span>•</span> RSS INGESTION</div><h1>{tab==='Feed health'?'Feed health':'News sources'}</h1><p>{tab==='Feed health'?'Monitor polling, successful fetches and source errors.':'Connect trusted reporting sources. Articles are retained with their original attribution and links.'}</p></div><div className="source-heading-actions"><button className="secondary-action" onClick={()=>{setShowBulk(v=>!v);setShowForm(false);}}><Rss size={15}/>{showBulk?'Close import':'Import feed list'}</button><button className="primary-action" onClick={()=>{setShowForm(v=>!v);setShowBulk(false);}}><Plus size={15}/>{showForm?'Close form':'Add source'}</button></div></div>
+    {showBulk&&<div className="source-form bulk-import-panel">
+      <div className="form-title"><div><b>Bulk RSS / Atom import</b><small>Choose from the 93 feeds in your supplied list, or paste your own feed URLs.</small></div><button type="button" onClick={()=>setShowBulk(false)}><X size={16}/></button></div>
+      <div className="bulk-catalog-head"><b>Curated feed catalogue · {selectedCatalog.length} selected</b><div><button type="button" onClick={()=>setSelectedCategories(categories)}>Select all</button><button type="button" onClick={()=>setSelectedCategories([])}>Clear</button></div></div>
+      <div className="bulk-category-grid">{categories.map(category=><label key={category}><input type="checkbox" checked={selectedCategories.includes(category)} onChange={e=>setSelectedCategories(old=>e.target.checked?[...old,category]:old.filter(item=>item!==category))}/><span>{category}</span><small>{FEED_CATALOG.filter(feed=>feed.category===category).length} feeds</small></label>)}</div>
+      <div className="form-actions"><span>Selected feeds will be enabled and polled automatically by the RSS worker.</span><button type="button" className="primary-action" disabled={bulkBusy||!selectedCatalog.length} onClick={importCatalogue}>{bulkBusy?'Importing…':`Import ${selectedCatalog.length} selected feeds`}</button></div>
+      <div className="bulk-paste"><label>Or paste a list of feed URLs<textarea rows={5} value={customUrls} onChange={e=>setCustomUrls(e.target.value)} placeholder={'One URL per line. You can paste URLs copied from a text or Markdown list.'}/></label><div className="form-actions"><span>Recognises plain URLs and URLs embedded in Markdown links.</span><button type="button" className="secondary-action" disabled={bulkBusy||!customUrls.trim()} onClick={importPasted}>Import pasted URLs</button></div></div>
+      {bulkReport&&<div className="bulk-report"><b>Import complete</b><span>{bulkReport.created} added · {bulkReport.skipped} already configured · {bulkReport.invalid_count} rejected</span>{bulkReport.invalid?.length>0&&<details><summary>View rejected feeds</summary>{bulkReport.invalid.map((item:any,i:number)=><p key={i}><b>{item.name}</b> — {item.reason}</p>)}</details>}</div>}
+      <p className="coverage-note">The supplied list includes Google News search feeds for Reuters, AP and CNN. These are search-result feeds, not direct publisher feeds. Feed availability can change; rejected or failing feeds remain visible in the import report or Feed health.</p>
+    </div>}
     {showForm&&<form className="source-form" onSubmit={create}><div className="form-title"><b>Connect an RSS or Atom feed</b><button type="button" onClick={()=>setShowForm(false)}><X size={16}/></button></div><div className="form-grid"><label>Source name<input required value={form.name} onChange={e=>setForm({...form,name:e.target.value})} placeholder="e.g. Reuters World"/></label><label>Feed URL<input required type="url" value={form.feed_url} onChange={e=>setForm({...form,feed_url:e.target.value})} placeholder="https://example.com/rss.xml"/></label><label>Publisher<input value={form.publisher} onChange={e=>setForm({...form,publisher:e.target.value})} placeholder="Publisher / outlet"/></label><label>Category<input value={form.category} onChange={e=>setForm({...form,category:e.target.value})} placeholder="World, politics, business..."/></label><label>Language<input value={form.language} onChange={e=>setForm({...form,language:e.target.value})} maxLength={12}/></label><label>Polling interval<select value={form.polling_interval_minutes} onChange={e=>setForm({...form,polling_interval_minutes:Number(e.target.value)})}><option value={5}>Every 5 minutes</option><option value={15}>Every 15 minutes</option><option value={30}>Every 30 minutes</option><option value={60}>Every hour</option><option value={180}>Every 3 hours</option><option value={360}>Every 6 hours</option><option value={720}>Every 12 hours</option><option value={1440}>Daily</option></select></label></div><div className="form-actions"><span>Only public HTTP(S) feed URLs are accepted.</span><button className="primary-action" disabled={busy===-1}>{busy===-1?'Adding…':'Save source'}</button></div></form>}
     {error&&<div className="source-error"><span>{error}</span><button onClick={()=>setError('')}><X size={14}/></button></div>}
     <div className="source-summary"><div><strong>{sources.length}</strong><span>Configured sources</span></div><div><strong>{sources.filter(s=>s.enabled).length}</strong><span>Enabled</span></div><div><strong>{sources.filter(s=>s.last_error).length}</strong><span>With errors</span></div><div><strong>30s</strong><span>Worker check interval</span></div></div>

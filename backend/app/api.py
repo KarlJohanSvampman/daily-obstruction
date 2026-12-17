@@ -8,7 +8,7 @@ from urllib.parse import urlparse
 import feedparser
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel, ConfigDict, Field, HttpUrl, model_validator
+from pydantic import BaseModel, ConfigDict, Field, HttpUrl, ValidationError, model_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -27,6 +27,10 @@ class SourceCreate(BaseModel):
     category: str | None = Field(default=None, max_length=80)
     enabled: bool = True
     polling_interval_minutes: int = Field(default=30, ge=5, le=1440)
+
+
+class BulkSourceImport(BaseModel):
+    items: list[dict] = Field(min_length=1, max_length=200)
 
 
 class SourceUpdate(BaseModel):
@@ -194,6 +198,45 @@ def create_source(payload: SourceCreate, db: Session = Depends(get_db)):
     db.commit()
     db.refresh(source)
     return source
+
+
+
+@router.post("/bulk")
+def bulk_import_sources(payload: BulkSourceImport, db: Session = Depends(get_db)):
+    """Import many feeds in one request; invalid feeds do not block valid entries."""
+    existing_urls = set(db.scalars(select(Source.feed_url)).all())
+    seen_urls: set[str] = set()
+    created_ids: list[int] = []
+    skipped = 0
+    invalid: list[dict] = []
+    for index, item in enumerate(payload.items):
+        name = str(item.get("name") or item.get("publisher") or f"Feed {index + 1}")[:200]
+        raw_url = str(item.get("feed_url") or item.get("url") or "")
+        try:
+            source_payload = SourceCreate.model_validate({**item, "name": name, "feed_url": raw_url})
+            url = str(source_payload.feed_url)
+            _assert_public_feed_url(url)
+        except (ValidationError, HTTPException, ValueError) as exc:
+            reason = exc.detail if isinstance(exc, HTTPException) else str(exc)
+            invalid.append({"name": name, "feed_url": raw_url, "reason": str(reason)[:500]})
+            continue
+        if url in existing_urls or url in seen_urls:
+            skipped += 1
+            continue
+        source = Source(**source_payload.model_dump(exclude={"feed_url"}), feed_url=url)
+        db.add(source)
+        db.flush()
+        created_ids.append(source.id)
+        seen_urls.add(url)
+    db.commit()
+    return {
+        "created": len(created_ids),
+        "skipped": skipped,
+        "invalid_count": len(invalid),
+        "invalid": invalid,
+        "source_ids": created_ids,
+        "message": "New feeds are enabled and will be picked up by the RSS worker.",
+    }
 
 
 @router.patch("/{source_id}", response_model=SourceOut)
