@@ -1,3 +1,4 @@
+import logging
 import math
 import re
 from collections import defaultdict
@@ -13,6 +14,7 @@ from app.models import Conflict, ConflictArticle, Source, SourceArticle
 from app.investigation import enqueue_for_all_editions
 
 router = APIRouter(prefix="/conflicts", tags=["conflicts"])
+logger = logging.getLogger("daily_obstruction.conflicts")
 
 _STOP_WORDS = {
     "about", "after", "again", "against", "amid", "among", "also", "and", "are",
@@ -99,78 +101,139 @@ def build_candidate_groups(articles: list[dict], threshold: float = 0.30) -> lis
     return groups
 
 
-def auto_discover_conflicts(db: Session, limit: int = 250) -> int:
-    """
-    Convert cross-publisher article clusters into provisional review candidates.
-    This never merges into an existing conflict or marks a candidate as confirmed.
-    """
+def auto_discover_conflicts(db: Session, limit: int = 250, provider=None) -> int:
+    """Discover new disputes and attach incoming reporting to existing conflicts."""
+    from app.investigation import OpenAICompatibleProvider, provider_status
+
     limit = min(max(limit, 2), 500)
     rows = db.execute(
-        select(SourceArticle, Source.name)
-        .join(Source, Source.id == SourceArticle.source_id)
-        .where(
-            SourceArticle.filter_status != "excluded",
-            ~SourceArticle.conflict_links.any(),
-        )
+        select(SourceArticle, Source.name).join(Source, Source.id == SourceArticle.source_id)
+        .where(SourceArticle.filter_status != "excluded", ~SourceArticle.conflict_links.any())
         .order_by(SourceArticle.published_at.desc().nullslast(), SourceArticle.id.desc())
-        .limit(limit)
+        .limit(min(limit, 60))
     ).all()
+    if not rows:
+        return 0
     articles = [{
-        "id": article.id,
-        "title": article.title,
-        "url": article.canonical_url,
-        "summary": article.summary,
-        "published_at": article.published_at,
-        "source_id": article.source_id,
-        "source_name": source_name,
+        "id": article.id, "title": article.title, "url": article.canonical_url,
+        "summary": article.summary, "published_at": article.published_at.isoformat() if article.published_at else None,
+        "source_id": article.source_id, "source_name": source_name,
     } for article, source_name in rows]
+    existing = db.scalars(
+        select(Conflict).where(Conflict.status.in_(["active", "review"]))
+        .options(selectinload(Conflict.article_links).selectinload(ConflictArticle.article).selectinload(SourceArticle.source))
+        .order_by(Conflict.updated_at.desc()).limit(60)
+    ).all()
+    existing_index = [{
+        "id": conflict.id, "title": conflict.title, "description": conflict.description,
+        "articles": [{
+            "title": link.article.title, "summary": (link.article.summary or "")[:700],
+            "publisher": link.article.source.publisher or link.article.source.name,
+        } for link in sorted(conflict.article_links, key=lambda x: x.linked_at, reverse=True)[:8]],
+    } for conflict in existing]
+
+    semantic = None
+    if provider is not None or provider_status()["configured"]:
+        try:
+            active_provider = provider or OpenAICompatibleProvider()
+            semantic = active_provider.discover_topics({
+                "articles": articles, "existing_conflicts": existing_index,
+                "rules": [
+                    "A conflict is a substantive dispute, confrontation, competing claim, policy struggle or opposing interests—not merely a shared subject.",
+                    "Do not group unrelated articles just because they mention the same country, person or broad topic.",
+                    "Prefer attaching an article to an existing conflict when it concerns the same underlying event or continuing dispute.",
+                    "Return no match when evidence is insufficient. Never invent parties, motives or facts.",
+                ],
+            })
+        except Exception:
+            logger.exception("AI semantic discovery failed; leaving unassigned articles for retry")
+            return 0
 
     created_conflicts: list[int] = []
-    for group in build_candidate_groups(articles):
-        group_articles = group["articles"]
-        source_ids = {article["source_id"] for article in group_articles}
-        # A multi-article cluster from one publisher is not independent coverage.
-        if len(source_ids) < 2:
-            continue
-        article_ids = [article["id"] for article in group_articles]
-        # Recheck the unique one-conflict-per-article invariant before inserting.
-        already_linked = set(db.scalars(
-            select(ConflictArticle.article_id).where(ConflictArticle.article_id.in_(article_ids))
-        ).all())
-        article_ids = [article_id for article_id in article_ids if article_id not in already_linked]
-        if len(article_ids) < 2:
-            continue
-        conflict = Conflict(
-            title=group["lead_title"][:300],
-            description=(
-                "Automatically discovered provisional topic cluster. "
-                f"Shared terms: {', '.join(group['matching_terms'])}. "
-                f"Matched {len(article_ids)} articles from {len(source_ids)} monitored publishers. "
-                "This is a discovery suggestion, not a confirmed conflict; review the linked reporting."
-            ),
-            status="review",
-        )
-        db.add(conflict)
-        db.flush()
-        for article_id in article_ids:
-            db.add(ConflictArticle(
-                conflict_id=conflict.id,
-                article_id=article_id,
-                match_method="auto_candidate",
-                match_score=group["confidence"],
-            ))
-        created_conflicts.append(conflict.id)
+    attached_conflict_ids: set[int] = set()
+    if semantic is not None:
+        article_by_id = {item["id"]: item for item in articles}
+        existing_ids = {item["id"] for item in existing_index}
+        for match in semantic.get("matches", []):
+            article_ids = list(dict.fromkeys(item for item in match.get("article_ids", []) if item in article_by_id))
+            confidence = float(match.get("confidence", 0))
+            target_id = match.get("existing_conflict_id")
+            if target_id is not None:
+                if target_id not in existing_ids or confidence < 0.82:
+                    continue
+                target = db.get(Conflict, target_id)
+                if target is None or target.status not in {"active", "review"}:
+                    continue
+                added = False
+                for article_id in article_ids:
+                    if db.scalar(select(ConflictArticle.id).where(ConflictArticle.article_id == article_id)):
+                        continue
+                    db.add(ConflictArticle(conflict_id=target.id, article_id=article_id,
+                                           match_method="ai_existing_match", match_score=confidence))
+                    added = True
+                if added:
+                    target.updated_at = datetime.now(timezone.utc)
+                    attached_conflict_ids.add(target.id)
+                continue
 
-    if not created_conflicts:
+            source_ids = {article_by_id[item]["source_id"] for item in article_ids}
+            if len(article_ids) < 2 or len(source_ids) < 2 or confidence < 0.72:
+                continue
+            if not match.get("is_genuine_conflict"):
+                continue
+            title = str(match.get("title") or article_by_id[article_ids[0]]["title"])[:300]
+            rationale = str(match.get("rationale") or "")[:2500]
+            conflict = Conflict(
+                title=title,
+                description=("AI-discovered provisional conflict. " + rationale +
+                             f" Matched {len(article_ids)} articles from {len(source_ids)} monitored publishers. "
+                             "This is an AI discovery suggestion, not a verified finding; review the linked reporting."),
+                status="review",
+            )
+            db.add(conflict)
+            db.flush()
+            for article_id in article_ids:
+                db.add(ConflictArticle(conflict_id=conflict.id, article_id=article_id,
+                                       match_method="ai_discovery", match_score=confidence))
+            created_conflicts.append(conflict.id)
+    else:
+        # Transparent fallback when no AI provider is configured.
+        for group in build_candidate_groups(articles):
+            group_articles = group["articles"]
+            source_ids = {article["source_id"] for article in group_articles}
+            if len(source_ids) < 2:
+                continue
+            article_ids = [article["id"] for article in group_articles]
+            conflict = Conflict(
+                title=group["lead_title"][:300],
+                description=("Automatically discovered provisional topic cluster using shared title/summary terms. "
+                             f"Shared terms: {', '.join(group['matching_terms'])}. "
+                             f"Matched {len(article_ids)} articles from {len(source_ids)} monitored publishers. "
+                             "This is a discovery suggestion, not a confirmed conflict; review the linked reporting."),
+                status="review",
+            )
+            db.add(conflict)
+            db.flush()
+            for article_id in article_ids:
+                db.add(ConflictArticle(conflict_id=conflict.id, article_id=article_id,
+                                       match_method="auto_candidate", match_score=group["confidence"]))
+            created_conflicts.append(conflict.id)
+
+    if not created_conflicts and not attached_conflict_ids:
         return 0
     db.commit()
-    for conflict_id in created_conflicts:
+    for conflict_id in created_conflicts + list(attached_conflict_ids):
         try:
             enqueue_for_all_editions(db, conflict_id)
         except Exception:
             db.rollback()
-            # Keep the provisional discovery even if AI queueing is temporarily unavailable.
-    return len(created_conflicts)
+            logger.exception("Could not queue fresh investigation for conflict_id=%s", conflict_id)
+    return len(created_conflicts) + sum(
+        1 for link in db.scalars(select(ConflictArticle).where(
+            ConflictArticle.conflict_id.in_(attached_conflict_ids),
+            ConflictArticle.match_method == "ai_existing_match",
+        )).all()
+    )
 
 
 def _conflict_out(conflict: Conflict) -> dict:
