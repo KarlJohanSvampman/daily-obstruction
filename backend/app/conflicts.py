@@ -9,7 +9,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.database import get_db
-from app.models import Conflict, ConflictArticle, Source, SourceArticle
+from app.models import Conflict, ConflictArticle, PublicationEditionProfile, Source, SourceArticle
+from app.investigation import enqueue_for_all_editions
 
 router = APIRouter(prefix="/conflicts", tags=["conflicts"])
 
@@ -184,6 +185,7 @@ def create_conflict(payload: ConflictCreate, db: Session = Depends(get_db)):
     for article in articles:
         db.add(ConflictArticle(conflict_id=conflict.id, article_id=article.id, match_method="editor_confirmed"))
     db.commit()
+    enqueue_for_all_editions(db, conflict.id)
     return _conflict_out(_get_conflict(db, conflict.id))
 
 
@@ -197,6 +199,7 @@ def update_conflict(conflict_id: int, payload: ConflictUpdate, db: Session = Dep
         setattr(conflict, key, value.strip() if key == "title" and value else value)
     conflict.updated_at = datetime.now(timezone.utc)
     db.commit()
+    enqueue_for_all_editions(db, conflict_id)
     return _conflict_out(_get_conflict(db, conflict_id))
 
 

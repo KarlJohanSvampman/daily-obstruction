@@ -9,7 +9,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.core.database import Base, get_db
 from app.main import app
-from app.models import Conflict, ConflictArticle, PublicationEditionProfile, Source, SourceArticle
+from app.models import Conflict, ConflictArticle, InvestigationJob, PublicationEditionProfile, Source, SourceArticle
 from app.investigation import ProviderError, enqueue_investigation, process_one_job, validate_analysis
 
 
@@ -42,6 +42,7 @@ def investigation_client():
     try:
         with TestClient(app) as client:
             client.test_ids = ids
+            client.test_session = TestingSession
             yield client
     finally:
         app.dependency_overrides.clear()
@@ -69,7 +70,7 @@ def test_analysis_output_references_only_known_article_and_institution_ids(inves
     # validate the schema against an explicit, deterministic input snapshot.
     snapshot = {
         "articles": [{"id": 7, "title": "Original report", "url": "https://example.test/a", "publisher": "Example"}],
-        "institution_sources": [{"name": "Statistics Sweden", "url": "https://www.scb.se"}],
+        "edition": {"institution_sources": [{"name": "Statistics Sweden", "url": "https://www.scb.se"}]},
     }
     result = validate_analysis({
         "summary": "Coverage is limited.",
@@ -87,15 +88,24 @@ def test_analysis_output_references_only_known_article_and_institution_ids(inves
 
 
 def test_process_job_uses_mock_provider_without_network(investigation_client):
-    from app.core.database import SessionLocal
     class FakeProvider:
         def analyze(self, snapshot):
-            return validate_analysis({"summary":"A limited first pass.","claims":[],"omissions":[],"perspectives":[],"research_tasks":[],"uncertainties":["The supplied feed data is incomplete."],"newsworthiness":{"score":None,"rationale":"Insufficient evidence."}}, snapshot)
+            return validate_analysis({
+                "summary": "A limited first pass.",
+                "claims": [],
+                "omissions": [],
+                "perspectives": [],
+                "research_tasks": [],
+                "uncertainties": ["The supplied feed data is incomplete."],
+                "newsworthiness": {"score": None, "rationale": "Insufficient evidence."},
+            }, snapshot)
+
     conflict_id, profile_id = investigation_client.test_ids
-    with SessionLocal() as db:
-        # The fixture's isolated engine is used by the TestClient override, not SessionLocal.
-        # Exercise the provider contract and validation without external services instead.
-        fake = FakeProvider()
-        output = fake.analyze({"articles": [], "institution_sources": []})
-    assert output["summary"] == "A limited first pass."
-    assert output["newsworthiness"]["score"] is None
+    queued = investigation_client.post(f"/conflicts/{conflict_id}/investigations?profile_id={profile_id}").json()
+    with investigation_client.test_session() as db:
+        job = db.get(InvestigationJob, queued["id"])
+        process_one_job(db, FakeProvider(), job)
+        db.refresh(job)
+        assert job.status == "completed"
+        assert job.result["summary"] == "A limited first pass."
+        assert job.result["newsworthiness"]["score"] is None
