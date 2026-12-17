@@ -56,3 +56,26 @@
 .ops-link{display:inline-flex;align-items:center;gap:7px;border:0;background:none;color:#60765f;font-size:12px;font-weight:650;cursor:pointer;padding:8px 0}
 .ops-latest{margin-top:18px}.empty-copy{font-size:12px;color:#8b9388;padding:12px 0}
 @media(max-width:700px){.ops-detail-grid{grid-template-columns:1fr 1fr}.operations-page .columns{grid-template-columns:1fr}}
+
+.investigation-page .investigation-controls{display:flex;align-items:flex-end;gap:14px;flex-wrap:wrap}
+.investigation-controls label{min-width:220px;flex:1}
+.investigation-controls select{display:block;width:100%;margin-top:7px;padding:9px;border:1px solid #e3e7df;border-radius:4px;background:#fff;color:#445149;font-size:11px}
+.investigation-controls .primary-action{height:36px}
+.investigation-history{margin-top:16px}
+.investigation-job{padding:18px 0;border-top:1px solid #edf0ea}
+.investigation-job-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.investigation-job-head>div{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.investigation-job-head b{font-size:11px;color:#46534b}
+.investigation-job-head small,.investigation-job-head>span{font-size:9px;color:#929b94}
+.investigation-result{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:13px;margin-top:16px}
+.investigation-summary,.investigation-section{padding:14px;background:#fafbf8;border:1px solid #edf0e9;border-radius:5px;min-width:0}
+.investigation-summary h4,.investigation-section h4{margin:0 0 8px;color:#4b5c50;font-size:11px}
+.investigation-summary p,.investigation-section p,.investigation-section li{font-size:10px;line-height:1.55;color:#66736a}
+.investigation-summary small,.investigation-section small{display:block;margin-top:7px;color:#98a198;font-size:9px}
+.investigation-section ul{padding-left:17px;margin:0}
+.investigation-section li{margin:5px 0}
+.investigation-section article{padding:9px 0;border-top:1px solid #e9eee7}
+.investigation-section article b{font-size:10px;color:#536257}
+.investigation-section a{font-size:10px;color:#58745f}
+.investigation-section>p{margin:5px 0}
+@media(max-width:850px){.investigation-result{grid-template-columns:1fr}.investigation-page .investigation-controls{align-items:stretch}}
