@@ -27,13 +27,13 @@ AI-assisted news monitoring and editorial analysis. The platform collects real-w
 3. Change the example database password before exposing the service beyond localhost.
 4. Run `docker compose up --build`.
 5. Apply database migrations: `docker compose exec backend alembic upgrade head`.
-6. Open `http://localhost:8080` and select **Sources** to connect RSS/Atom feeds.
+6. Open `http://localhost:8080` and select **Sources → All sources** to connect RSS/Atom feeds. Use **Import feed list** to add the 93-feed catalogue supplied with the project or paste a list of feed URLs (one per line). Imported feeds are enabled and picked up automatically by the RSS worker; individual failures are reported without blocking other feeds.
 7. API liveness: `http://localhost:8080/api/health/live`.
 8. API readiness: `http://localhost:8080/api/health/ready`.
 
 The **Dashboard** shows live operational counts and the RSS worker heartbeat. The **Research → AI investigations** workspace shows queued and completed AI analyses, their source references, and the provider configuration state. The worker records a heartbeat and the outcome of each polling/edition cycle; the dashboard marks it online when the last heartbeat is no older than 90 seconds and stale otherwise. The status endpoint is available at `/api/operations/status`.
 
-The Compose stack exposes only Nginx. PostgreSQL and Redis remain on the internal Docker network. The dedicated `rss-worker` checks enabled feeds every 30 seconds and refreshes each source when its configured polling interval has elapsed. It also creates missing daily editions after 06:00 local time and the previous complete Monday–Sunday edition after 06:00 on Mondays (with catch-up for the previous seven daily periods). Scheduled editions are saved as drafts for editorial review, never published automatically. Set `EDITION_TIMEZONE` to an IANA timezone if the default `Europe/Stockholm` is not appropriate. Manual refresh remains available from the Sources screen.
+The Compose stack exposes only Nginx. PostgreSQL and Redis remain on the internal Docker network. The dedicated `rss-worker` checks enabled feeds every 30 seconds and refreshes each source when its configured polling interval has elapsed. It also creates missing daily editions after 06:00 local time and the previous complete Monday–Sunday edition after 06:00 on Mondays (with catch-up for the previous seven daily periods). Scheduled editions are saved as drafts for editorial review, never published automatically. Set `EDITION_TIMEZONE` to an IANA timezone if the default `Europe/Stockholm` is not appropriate. Bulk import is available at `POST /api/sources/bulk` (up to 200 items per request); duplicate URLs are skipped and invalid/private-network URLs are reported per item. Manual refresh remains available from the Sources screen.
 
 ## Development checks
 
