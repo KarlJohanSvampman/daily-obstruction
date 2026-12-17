@@ -77,3 +77,64 @@ def test_auto_discovery_requires_independent_publishers(monkeypatch):
         db.close()
         Base.metadata.drop_all(engine)
         engine.dispose()
+
+def test_ai_discovery_attaches_differently_worded_article_to_existing_conflict(monkeypatch):
+    engine, db = _db()
+    queued = []
+    monkeypatch.setattr("app.conflicts.enqueue_for_all_editions", lambda session, conflict_id: queued.append(conflict_id))
+    try:
+        from app.models import ConflictArticle
+        from app.conflicts import auto_discover_conflicts
+        source_a = _add_source(db, "ExistingOutlet")
+        source_b = _add_source(db, "NewOutlet")
+        old_article = _add_article(db, source_a, "Government river diversion plan faces court challenge", 1)
+        new_article = _add_article(db, source_b, "Farmers take water allocation dispute to judges", 2)
+        conflict = Conflict(title="River water allocation dispute", description="Farmers and government disagree over river diversion.")
+        db.add(conflict)
+        db.flush()
+        db.add(ConflictArticle(conflict_id=conflict.id, article_id=old_article.id, match_method="editor_confirmed"))
+        db.commit()
+
+        class FakeProvider:
+            def discover_topics(self, snapshot):
+                assert snapshot["existing_conflicts"][0]["id"] == conflict.id
+                return {"matches": [{
+                    "article_ids": [new_article.id], "existing_conflict_id": conflict.id,
+                    "is_genuine_conflict": True, "confidence": 0.93,
+                    "title": "River water allocation dispute", "rationale": "Both reports concern the same allocation dispute.",
+                }]}
+
+        assert auto_discover_conflicts(db, provider=FakeProvider()) == 1
+        link = db.scalar(select(ConflictArticle).where(ConflictArticle.article_id == new_article.id))
+        assert link.conflict_id == conflict.id
+        assert link.match_method == "ai_existing_match"
+        assert queued == [conflict.id]
+    finally:
+        db.close()
+        Base.metadata.drop_all(engine)
+        engine.dispose()
+
+
+def test_ai_discovery_rejects_generic_non_conflict_topic():
+    engine, db = _db()
+    try:
+        first = _add_source(db, "FirstOutlet")
+        second = _add_source(db, "SecondOutlet")
+        _add_article(db, first, "City opens new library", 1)
+        _add_article(db, second, "New library opens in another city", 2)
+        db.commit()
+
+        class FakeProvider:
+            def discover_topics(self, snapshot):
+                return {"matches": [{
+                    "article_ids": [item["id"] for item in snapshot["articles"]],
+                    "existing_conflict_id": None, "is_genuine_conflict": False,
+                    "confidence": 0.99, "title": "Libraries", "rationale": "Same broad subject only.",
+                }]}
+
+        assert auto_discover_conflicts(db, provider=FakeProvider()) == 0
+        assert db.scalars(select(Conflict)).all() == []
+    finally:
+        db.close()
+        Base.metadata.drop_all(engine)
+        engine.dispose()
