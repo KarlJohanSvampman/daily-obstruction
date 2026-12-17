@@ -109,3 +109,13 @@ def test_process_job_uses_mock_provider_without_network(investigation_client):
         assert job.status == "completed"
         assert job.result["summary"] == "A limited first pass."
         assert job.result["newsworthiness"]["score"] is None
+
+
+
+def test_new_conflict_automatically_queues_investigation(investigation_client):
+    created = investigation_client.post("/conflicts", json={"title": "Newly tracked dispute", "article_ids": []})
+    assert created.status_code == 201
+    jobs = investigation_client.get(f"/conflicts/{created.json()['id']}/investigations")
+    assert jobs.status_code == 200
+    assert len(jobs.json()) == 1
+    assert jobs.json()[0]["status"] == "queued"
