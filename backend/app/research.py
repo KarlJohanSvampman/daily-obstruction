@@ -95,7 +95,7 @@ def _party_out(item: ConflictParty) -> dict:
 def _evidence_out(item: ResearchEvidence) -> dict:
     return {key: getattr(item, key) for key in (
         "id", "conflict_id", "category", "claim", "source_title", "source_url",
-        "publisher", "published_at", "reliability", "limitations", "added_at"
+        "publisher", "published_at", "reliability", "limitations", "source_content", "retrieved_at", "content_hash", "content_type", "http_status", "added_at"
     )}
 
 

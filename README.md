@@ -96,3 +96,8 @@ docker compose --env-file .env.demo -p daily-obstruction-demo down -v
 ```
 
 Then repeat the launch, migration and seed commands. The separate project name is important: do not use `-p daily-obstruction-demo` for your normal development stack.
+
+
+### Official institutional evidence retrieval
+
+For a conflict and enabled national edition, request retrieval from up to five configured institutional directory entries with `POST /api/conflicts/{conflict_id}/research/retrieve?profile_id={profile_id}`. The service fetches only HTTPS pages, rejects non-public DNS addresses, does not follow redirects or use environment proxies, accepts bounded text/HTML/JSON/XML responses, and stores the retrieved text with timestamp, content hash, content type, HTTP status and source attribution. Unchanged content is not duplicated. A fresh AI investigation is queued when new evidence is saved. Retrieved pages are supplied to the model as untrusted source material; official status alone does not make a claim verified. Configure the institution directory with direct final HTTPS URLs; redirects are deliberately not followed.
