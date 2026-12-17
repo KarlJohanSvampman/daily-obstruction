@@ -58,7 +58,7 @@ def test_story_lifecycle_preserves_source_attribution_and_revisions(client):
     evidence_link = client.post(f"/stories/{story_id}/sources", json={"research_evidence_id": evidence_id, "usage_type": "supports"})
     assert evidence_link.status_code == 201
     assert evidence_link.json()["publisher"] == "Public authority"
-    updated = client.patch(f"/stories/{story_id}", json={"body_markdown": "Updated with explicit attribution.", "change_note": "Clarified attribution"})
+    updated = client.patch(f"/stories/{story_id}", json={"body_markdown": "Updated with explicit attribution and enough substantive context for a reader to understand the decision, the affected residents, the evidence available, and what remains uncertain.", "change_note": "Clarified attribution"})
     assert updated.status_code == 200
     assert len(updated.json()["revisions"]) == 4
     assert client.post(f"/stories/{story_id}/transition", json={"target_status": "in_review"}).status_code == 200
@@ -86,3 +86,57 @@ def test_published_transition_requires_approval_and_revision_history_is_readable
     revisions = client.get(f"/stories/{story_id}/revisions")
     assert revisions.status_code == 200
     assert revisions.json()[0]["snapshot"]["content"]["headline"] == "Another sufficiently long headline"
+
+
+
+def test_publication_readiness_blocks_missing_sources_and_short_copy(client):
+    conflict_id, _, _ = client.test_ids
+    story = client.post("/stories", json={
+        "conflict_id": conflict_id,
+        "headline": "A story without a source register",
+        "body_markdown": "Too short.",
+    }).json()
+    story_id = story["id"]
+    readiness = client.get(f"/stories/{story_id}/publication-readiness")
+    assert readiness.status_code == 200
+    assert readiness.json()["ready"] is False
+    assert readiness.json()["source_count"] == 0
+    assert readiness.json()["body_characters"] < 100
+
+    assert client.post(f"/stories/{story_id}/transition", json={"target_status": "in_review"}).status_code == 200
+    approval = client.post(f"/stories/{story_id}/transition", json={
+        "target_status": "approved",
+        "reviewer_name": "Editor",
+    })
+    assert approval.status_code == 409
+    assert "blocking_issues" in approval.json()["detail"]
+
+
+def test_publication_requires_named_approval_and_passes_readiness_checks(client):
+    conflict_id, article_id, _ = client.test_ids
+    story = client.post("/stories", json={
+        "conflict_id": conflict_id,
+        "headline": "What residents need to know about the river plan",
+        "body_markdown": "This report explains the council decision, the stated rationale, the likely effects on residents, the evidence currently available, the limits of that evidence, and the questions that remain open for further investigation.",
+    }).json()
+    story_id = story["id"]
+    assert client.post(f"/stories/{story_id}/sources", json={
+        "source_article_id": article_id,
+        "usage_type": "attributes",
+    }).status_code == 201
+    assert client.post(f"/stories/{story_id}/transition", json={"target_status": "in_review"}).status_code == 200
+    unnamed = client.post(f"/stories/{story_id}/transition", json={
+        "target_status": "approved",
+    })
+    assert unnamed.status_code == 409
+    approved = client.post(f"/stories/{story_id}/transition", json={
+        "target_status": "approved",
+        "reviewer_name": "Senior editor",
+    })
+    assert approved.status_code == 200
+    readiness = client.get(f"/stories/{story_id}/publication-readiness").json()
+    assert readiness["ready"] is True
+    assert all(check["passed"] for check in readiness["checks"])
+    published = client.post(f"/stories/{story_id}/transition", json={"target_status": "published"})
+    assert published.status_code == 200
+    assert published.json()["status"] == "published"

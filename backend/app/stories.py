@@ -63,6 +63,51 @@ def _record_revision(db: Session, story: Story, changed_by: str | None, change_n
     db.add(StoryRevision(story_id=story.id, revision_number=(latest or 0) + 1, snapshot=_snapshot(db, story), changed_by=changed_by, change_note=change_note))
 
 
+
+
+MINIMUM_BODY_CHARACTERS = 100
+
+
+def _publication_readiness(db: Session, story: Story) -> dict:
+    sources = db.scalars(select(StorySource).where(StorySource.story_id == story.id)).all()
+    body_characters = len("".join((story.body_markdown or "").split()))
+    checks = [
+        {
+            "key": "headline",
+            "label": "Headline is present",
+            "passed": bool(story.headline and len(story.headline.strip()) >= 5),
+            "detail": "A clear headline is required.",
+        },
+        {
+            "key": "body",
+            "label": "Substantive story text",
+            "passed": body_characters >= MINIMUM_BODY_CHARACTERS,
+            "detail": f"{body_characters} non-whitespace characters; at least {MINIMUM_BODY_CHARACTERS} required.",
+        },
+        {
+            "key": "sources",
+            "label": "Source register",
+            "passed": len(sources) > 0,
+            "detail": f"{len(sources)} source reference(s) attached; at least one is required.",
+        },
+        {
+            "key": "approval",
+            "label": "Named editorial approval",
+            "passed": story.status == "approved" and bool(story.approved_at) and bool((story.reviewer_name or "").strip()),
+            "detail": "A reviewer must approve the story and be identified by name.",
+        },
+    ]
+    return {
+        "story_id": story.id,
+        "status": story.status,
+        "ready": all(item["passed"] for item in checks),
+        "body_characters": body_characters,
+        "source_count": len(sources),
+        "checks": checks,
+        "blocking_issues": [item["detail"] for item in checks if not item["passed"]],
+    }
+
+
 def _story_out(db: Session, story: Story) -> dict:
     sources = db.scalars(select(StorySource).where(StorySource.story_id == story.id).order_by(StorySource.id)).all()
     revisions = db.scalars(select(StoryRevision).where(StoryRevision.story_id == story.id).order_by(StoryRevision.revision_number.desc())).all()
@@ -99,6 +144,11 @@ def get_story(story_id: int, db: Session = Depends(get_db)):
     return _story_out(db, _require_story(db, story_id))
 
 
+@router.get("/{story_id}/publication-readiness")
+def get_publication_readiness(story_id: int, db: Session = Depends(get_db)):
+    return _publication_readiness(db, _require_story(db, story_id))
+
+
 @router.patch("/{story_id}")
 def update_story(story_id: int, payload: StoryUpdate, db: Session = Depends(get_db)):
     story = _require_story(db, story_id)
@@ -122,12 +172,25 @@ def transition_story(story_id: int, payload: StoryTransition, db: Session = Depe
     story = _require_story(db, story_id)
     if payload.target_status not in TRANSITIONS.get(story.status, set()):
         raise HTTPException(409, f"Cannot move a {story.status} story to {payload.target_status}")
+    if payload.target_status == "approved":
+        if not (payload.reviewer_name or "").strip():
+            raise HTTPException(409, "A named reviewer is required for approval")
+        readiness = _publication_readiness(db, story)
+        content_checks = [item for item in readiness["checks"] if item["key"] in {"headline", "body", "sources"}]
+        blocked = [item["detail"] for item in content_checks if not item["passed"]]
+        if blocked:
+            raise HTTPException(409, {"message": "Story is not ready for editorial approval", "blocking_issues": blocked})
+    elif payload.target_status == "published":
+        readiness = _publication_readiness(db, story)
+        if not readiness["ready"]:
+            raise HTTPException(409, {"message": "Story is not ready for publication", "blocking_issues": readiness["blocking_issues"]})
+
     now = datetime.now(timezone.utc)
     if payload.target_status == "in_review":
         story.submitted_at = now
     elif payload.target_status == "approved":
         story.approved_at = now
-        story.reviewer_name = payload.reviewer_name
+        story.reviewer_name = payload.reviewer_name.strip()
     elif payload.target_status == "published":
         story.published_at = now
     story.status = payload.target_status
