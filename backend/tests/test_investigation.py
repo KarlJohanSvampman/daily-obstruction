@@ -1,0 +1,121 @@
+from datetime import datetime, timezone
+from unittest.mock import patch
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from app.core.database import Base, get_db
+from app.main import app
+from app.models import Conflict, ConflictArticle, InvestigationJob, PublicationEditionProfile, Source, SourceArticle
+from app.investigation import ProviderError, enqueue_investigation, process_one_job, validate_analysis
+
+
+@pytest.fixture
+def investigation_client():
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    TestingSession = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+    Base.metadata.create_all(bind=engine)
+
+    def override_get_db():
+        db = TestingSession()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    app.dependency_overrides[get_db] = override_get_db
+    with TestingSession() as db:
+        source = Source(name="Example", feed_url="https://example.test/feed.xml", publisher="Example", language="en")
+        conflict = Conflict(title="River basin dispute")
+        edition = PublicationEditionProfile(country_code="SE", country_name="Sweden", language_code="sv-SE", title="Dagens Obstruktion", slug="sweden", timezone="Europe/Stockholm", institution_sources=[{"name":"Statistics Sweden","url":"https://www.scb.se","category":"statistics"}], enabled=True, is_default=True)
+        db.add_all([source, conflict, edition])
+        db.flush()
+        article = SourceArticle(source_id=source.id, title="Council approves river plan", canonical_url="https://example.test/article", summary="Residents question the impact of the river plan.", published_at=datetime.now(timezone.utc))
+        db.add(article)
+        db.flush()
+        db.add(ConflictArticle(conflict_id=conflict.id, article_id=article.id))
+        db.commit()
+        ids = (conflict.id, edition.id)
+    try:
+        with TestClient(app) as client:
+            client.test_ids = ids
+            client.test_session = TestingSession
+            yield client
+    finally:
+        app.dependency_overrides.clear()
+        Base.metadata.drop_all(bind=engine)
+        engine.dispose()
+
+
+def test_enqueue_is_idempotent_and_exposes_provider_unconfigured(investigation_client):
+    conflict_id, profile_id = investigation_client.test_ids
+    with patch("app.investigation.settings.ai_api_base_url", ""), patch("app.investigation.settings.ai_api_key", ""), patch("app.investigation.settings.ai_model", ""):
+        assert investigation_client.get("/investigations/status").json()["provider"]["configured"] is False
+        first = investigation_client.post(f"/conflicts/{conflict_id}/investigations?profile_id={profile_id}")
+        second = investigation_client.post(f"/conflicts/{conflict_id}/investigations?profile_id={profile_id}")
+    assert first.status_code == 202
+    assert second.status_code == 202
+    assert first.json()["id"] == second.json()["id"]
+    assert first.json()["status"] == "queued"
+    assert first.json()["result"] is None
+
+
+def test_analysis_output_references_only_known_article_and_institution_ids(investigation_client):
+    conflict_id, profile_id = investigation_client.test_ids
+    from app.core.database import SessionLocal
+    # Use the test app's dependency-overridden session through a direct DB session is not needed:
+    # validate the schema against an explicit, deterministic input snapshot.
+    snapshot = {
+        "articles": [{"id": 7, "title": "Original report", "url": "https://example.test/a", "publisher": "Example"}],
+        "edition": {"institution_sources": [{"name": "Statistics Sweden", "url": "https://www.scb.se"}]},
+    }
+    result = validate_analysis({
+        "summary": "Coverage is limited.",
+        "claims": [{"text": "The council approved a plan.", "article_ids": [7, 999], "caveat": "One report"}],
+        "omissions": ["No impact data is supplied."],
+        "perspectives": ["Residents are not directly quoted."],
+        "research_tasks": [{"question": "Find impact data", "institution_names": ["Statistics Sweden", "Invented office"], "why_it_matters": "Quantify impact"}],
+        "uncertainties": ["Long-term effects are unknown."],
+        "newsworthiness": {"score": 55, "rationale": "Limited evidence."},
+    }, snapshot)
+    assert result["claims"][0]["article_ids"] == [7]
+    assert result["research_tasks"][0]["institution_names"] == ["Statistics Sweden"]
+    assert result["newsworthiness"]["score"] == 55
+    assert "not a measure" in result["newsworthiness"]["caveat"]
+
+
+def test_process_job_uses_mock_provider_without_network(investigation_client):
+    class FakeProvider:
+        def analyze(self, snapshot):
+            return validate_analysis({
+                "summary": "A limited first pass.",
+                "claims": [],
+                "omissions": [],
+                "perspectives": [],
+                "research_tasks": [],
+                "uncertainties": ["The supplied feed data is incomplete."],
+                "newsworthiness": {"score": None, "rationale": "Insufficient evidence."},
+            }, snapshot)
+
+    conflict_id, profile_id = investigation_client.test_ids
+    queued = investigation_client.post(f"/conflicts/{conflict_id}/investigations?profile_id={profile_id}").json()
+    with investigation_client.test_session() as db:
+        job = db.get(InvestigationJob, queued["id"])
+        process_one_job(db, FakeProvider(), job)
+        db.refresh(job)
+        assert job.status == "completed"
+        assert job.result["summary"] == "A limited first pass."
+        assert job.result["newsworthiness"]["score"] is None
+
+
+
+def test_new_conflict_automatically_queues_investigation(investigation_client):
+    created = investigation_client.post("/conflicts", json={"title": "Newly tracked dispute", "article_ids": []})
+    assert created.status_code == 201
+    jobs = investigation_client.get(f"/conflicts/{created.json()['id']}/investigations")
+    assert jobs.status_code == 200
+    assert len(jobs.json()) == 1
+    assert jobs.json()[0]["status"] == "queued"
