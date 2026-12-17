@@ -1,0 +1,315 @@
+"""Evidence-led AI investigation jobs for tracked news conflicts.
+
+The provider is deliberately opt-in: without an explicitly configured compatible
+chat-completions endpoint, jobs remain queued and the API reports that analysis
+is not configured. No fabricated or placeholder analysis is ever stored.
+"""
+import hashlib
+import json
+import logging
+from datetime import datetime, timezone
+from typing import Protocol
+
+import httpx
+from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy import select
+from sqlalchemy.orm import Session, selectinload
+
+from app.core.config import settings
+from app.core.database import get_db
+from app.core.database import SessionLocal
+from app.models import (
+    Conflict, ConflictArticle, ConflictParty, ConflictResearchProfile,
+    InvestigationJob, NewsworthinessAssessment, PublicationEditionProfile,
+    ResearchEvidence, Source, SourceArticle,
+)
+
+logger = logging.getLogger("daily_obstruction.investigation")
+router = APIRouter(tags=["AI investigation"])
+
+
+class InvestigationProvider(Protocol):
+    def analyze(self, snapshot: dict) -> dict: ...
+
+
+class ProviderUnavailable(RuntimeError):
+    pass
+
+
+class ProviderError(RuntimeError):
+    pass
+
+
+def provider_status() -> dict:
+    configured = bool(settings.ai_api_base_url.strip() and settings.ai_api_key.strip() and settings.ai_model.strip())
+    return {
+        "configured": configured,
+        "provider": "openai-compatible" if configured else None,
+        "model": settings.ai_model if configured else None,
+        "message": None if configured else "Configure AI_API_BASE_URL, AI_API_KEY and AI_MODEL to enable analysis. Jobs can be queued safely before configuration.",
+    }
+
+
+class OpenAICompatibleProvider:
+    def __init__(self):
+        state = provider_status()
+        if not state["configured"]:
+            raise ProviderUnavailable(state["message"])
+        self.base_url = settings.ai_api_base_url.rstrip("/")
+        self.api_key = settings.ai_api_key
+        self.model = settings.ai_model
+
+    def analyze(self, snapshot: dict) -> dict:
+        system = (
+            "You are an investigative research assistant for The Daily Obstruction. "
+            "Analyze the supplied monitored reporting as an object of scrutiny, not as established truth. "
+            "Do not invent facts, statistics, quotes, sources, URLs, actors or motives. "
+            "Separate what articles explicitly claim from inference and uncertainty. "
+            "Use only the supplied article IDs and institution directory entries as references. "
+            "Identify relevant missing context and concrete research tasks; an institution directory is not evidence that its data has been retrieved. "
+            "Coverage volume is not importance. Do not equate media attention with newsworthiness. "
+            "Return one JSON object with keys: summary, claims, omissions, perspectives, research_tasks, "
+            "uncertainties, newsworthiness. claims is an array of objects {text, article_ids, caveat}; "
+            "omissions and perspectives are arrays of strings; research_tasks is an array of "
+            "{question, institution_names, why_it_matters}; uncertainties is an array of strings; "
+            "newsworthiness is {score, rationale}. Score may be null or 0-100 and must explain its basis."
+        )
+        try:
+            response = httpx.post(
+                f"{self.base_url}/chat/completions",
+                headers={"Authorization": f"Bearer {self.api_key}"},
+                json={
+                    "model": self.model,
+                    "temperature": 0.1,
+                    "response_format": {"type": "json_object"},
+                    "messages": [
+                        {"role": "system", "content": system},
+                        {"role": "user", "content": json.dumps(snapshot, ensure_ascii=False)},
+                    ],
+                },
+                timeout=settings.ai_timeout_seconds,
+            )
+            response.raise_for_status()
+            payload = response.json()
+            content = payload["choices"][0]["message"]["content"]
+            result = json.loads(content)
+        except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
+            raise ProviderError(f"AI provider request failed: {type(exc).__name__}") from exc
+        return validate_analysis(result, snapshot)
+
+
+def validate_analysis(result: dict, snapshot: dict) -> dict:
+    """Constrain model output to a small, traceable schema and known article IDs."""
+    if not isinstance(result, dict):
+        raise ProviderError("Provider response must be a JSON object")
+    article_ids = {item["id"] for item in snapshot.get("articles", [])}
+    institutions = {item["name"] for item in (snapshot.get("edition") or {}).get("institution_sources", [])}
+    claims = result.get("claims", [])
+    tasks = result.get("research_tasks", [])
+    if not isinstance(claims, list) or not isinstance(tasks, list):
+        raise ProviderError("Provider response has invalid claims or research_tasks")
+    safe_claims = []
+    for claim in claims[:40]:
+        if not isinstance(claim, dict) or not isinstance(claim.get("text"), str):
+            continue
+        refs = claim.get("article_ids", [])
+        if not isinstance(refs, list):
+            refs = []
+        safe_claims.append({
+            "text": claim["text"][:4000],
+            "article_ids": [item for item in refs if item in article_ids],
+            "caveat": str(claim.get("caveat") or "")[:2000],
+        })
+    safe_tasks = []
+    for task in tasks[:40]:
+        if not isinstance(task, dict) or not isinstance(task.get("question"), str):
+            continue
+        names = task.get("institution_names", [])
+        if not isinstance(names, list):
+            names = []
+        safe_tasks.append({
+            "question": task["question"][:2000],
+            "institution_names": [name for name in names if name in institutions],
+            "why_it_matters": str(task.get("why_it_matters") or "")[:2000],
+        })
+    score = (result.get("newsworthiness") or {}).get("score") if isinstance(result.get("newsworthiness"), dict) else None
+    if isinstance(score, bool) or not isinstance(score, (int, float)) or not 0 <= score <= 100:
+        score = None
+    newsworthiness = result.get("newsworthiness") if isinstance(result.get("newsworthiness"), dict) else {}
+    return {
+        "summary": str(result.get("summary") or "")[:6000],
+        "claims": safe_claims,
+        "omissions": [str(x)[:2000] for x in result.get("omissions", [])[:40]] if isinstance(result.get("omissions"), list) else [],
+        "perspectives": [str(x)[:2000] for x in result.get("perspectives", [])[:40]] if isinstance(result.get("perspectives"), list) else [],
+        "research_tasks": safe_tasks,
+        "uncertainties": [str(x)[:2000] for x in result.get("uncertainties", [])[:40]] if isinstance(result.get("uncertainties"), list) else [],
+        "newsworthiness": {
+            "score": score,
+            "rationale": str(newsworthiness.get("rationale") or "")[:4000],
+            "caveat": "AI-generated assessment; monitored coverage is not a measure of real-world importance.",
+        },
+        "source_index": [
+            {"article_id": item["id"], "title": item["title"], "url": item["url"], "publisher": item["publisher"]}
+            for item in snapshot.get("articles", [])
+        ],
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "model": settings.ai_model,
+    }
+
+
+def build_snapshot(db: Session, conflict_id: int, profile_id: int | None = None) -> dict:
+    conflict = db.scalar(
+        select(Conflict).where(Conflict.id == conflict_id).options(
+            selectinload(Conflict.article_links).selectinload(ConflictArticle.article).selectinload(SourceArticle.source)
+        )
+    )
+    if conflict is None:
+        raise HTTPException(404, "Conflict not found")
+    profile = db.scalar(select(ConflictResearchProfile).where(ConflictResearchProfile.conflict_id == conflict_id))
+    parties = db.scalars(select(ConflictParty).where(ConflictParty.conflict_id == conflict_id)).all()
+    evidence = db.scalars(select(ResearchEvidence).where(ResearchEvidence.conflict_id == conflict_id)).all()
+    assessment = db.scalar(select(NewsworthinessAssessment).where(NewsworthinessAssessment.conflict_id == conflict_id).order_by(NewsworthinessAssessment.assessed_at.desc()))
+    edition = db.get(PublicationEditionProfile, profile_id) if profile_id is not None else None
+    if profile_id is not None and (edition is None or not edition.enabled):
+        raise HTTPException(404, "Enabled national edition not found")
+    articles = [{
+        "id": link.article.id,
+        "title": link.article.title,
+        "summary": link.article.summary,
+        "url": link.article.canonical_url,
+        "publisher": link.article.source.publisher or link.article.source.name,
+        "source_language": link.article.source.language,
+        "published_at": link.article.published_at.isoformat() if link.article.published_at else None,
+    } for link in conflict.article_links]
+    return {
+        "conflict": {"id": conflict.id, "title": conflict.title, "description": conflict.description},
+        "edition": None if edition is None else {
+            "country_code": edition.country_code, "country_name": edition.country_name,
+            "language_code": edition.language_code, "title": edition.title,
+            "institution_sources": edition.institution_sources,
+        },
+        "research_profile": None if profile is None else {
+            key: getattr(profile, key) for key in (
+                "overview", "history", "geographic_context", "social_context",
+                "affected_population", "open_questions",
+            )
+        },
+        "parties": [{
+            "name": item.name, "party_type": item.party_type, "role": item.role,
+            "position": item.position, "interests": item.interests,
+            "resources_and_constraints": item.resources_and_constraints,
+        } for item in parties],
+        "existing_evidence": [{
+            "claim": item.claim, "source_title": item.source_title,
+            "source_url": item.source_url, "publisher": item.publisher,
+            "category": item.category, "limitations": item.limitations,
+        } for item in evidence],
+        "previous_newsworthiness_assessment": None if assessment is None else {
+            "score": assessment.score, "rationale": assessment.rationale,
+            "evidence_quality": assessment.evidence_quality,
+        },
+        "articles": articles,
+        "guardrails": [
+            "The supplied institutional directory is a research lead list, not retrieved evidence.",
+            "Do not claim to have checked a source unless its content is present in this input.",
+            "Attribute every claim to supplied article IDs; mark unsupported claims and uncertainty.",
+            "Media attention is not proof of significance.",
+        ],
+    }
+
+
+def enqueue_investigation(db: Session, conflict_id: int, profile_id: int | None = None) -> InvestigationJob:
+    snapshot = build_snapshot(db, conflict_id, profile_id)
+    request_hash = hashlib.sha256(json.dumps(snapshot, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()
+    existing = db.scalar(select(InvestigationJob).where(
+        InvestigationJob.conflict_id == conflict_id,
+        InvestigationJob.request_hash == request_hash,
+        InvestigationJob.profile_id.is_(profile_id) if profile_id is None else InvestigationJob.profile_id == profile_id,
+    ))
+    if existing is not None:
+        return existing
+    job = InvestigationJob(
+        conflict_id=conflict_id, profile_id=profile_id, request_hash=request_hash,
+        status="queued", input_snapshot=snapshot,
+    )
+    db.add(job)
+    db.commit()
+    db.refresh(job)
+    return job
+
+
+def process_one_job(db: Session, provider: InvestigationProvider, job: InvestigationJob) -> None:
+    job.status = "running"
+    job.started_at = datetime.now(timezone.utc)
+    job.attempts += 1
+    db.commit()
+    try:
+        job.result = provider.analyze(job.input_snapshot)
+        job.status = "completed"
+        job.last_error = None
+        job.completed_at = datetime.now(timezone.utc)
+    except Exception as exc:
+        job.status = "failed"
+        job.last_error = f"{type(exc).__name__}: {exc}"[:4000]
+        logger.exception("AI investigation failed job_id=%s", job.id)
+    db.commit()
+
+
+def process_queued_investigations(limit: int = 3, provider: InvestigationProvider | None = None) -> int:
+    if not provider_status()["configured"] and provider is None:
+        return 0
+    try:
+        active_provider = provider or OpenAICompatibleProvider()
+    except ProviderUnavailable:
+        return 0
+    processed = 0
+    with SessionLocal() as db:
+        jobs = db.scalars(
+            select(InvestigationJob).where(InvestigationJob.status == "queued")
+            .order_by(InvestigationJob.created_at).limit(limit)
+        ).all()
+        for job in jobs:
+            process_one_job(db, active_provider, job)
+            processed += 1
+    return processed
+
+
+
+def _job_out(job: InvestigationJob) -> dict:
+    return {
+        "id": job.id, "conflict_id": job.conflict_id, "profile_id": job.profile_id,
+        "status": job.status, "attempts": job.attempts, "request_hash": job.request_hash,
+        "result": job.result, "last_error": job.last_error,
+        "created_at": job.created_at, "started_at": job.started_at,
+        "completed_at": job.completed_at,
+    }
+
+
+@router.get("/investigations/status")
+def investigation_status():
+    return {"provider": provider_status()}
+
+
+@router.get("/conflicts/{conflict_id}/investigations")
+def list_investigations(conflict_id: int, db: Session = Depends(get_db)):
+    if db.get(Conflict, conflict_id) is None:
+        raise HTTPException(404, "Conflict not found")
+    jobs = db.scalars(
+        select(InvestigationJob).where(InvestigationJob.conflict_id == conflict_id)
+        .order_by(InvestigationJob.created_at.desc())
+    ).all()
+    return [_job_out(job) for job in jobs]
+
+
+@router.post("/conflicts/{conflict_id}/investigations", status_code=status.HTTP_202_ACCEPTED)
+def create_investigation(conflict_id: int, profile_id: int | None = None, db: Session = Depends(get_db)):
+    job = enqueue_investigation(db, conflict_id, profile_id)
+    return _job_out(job)
+
+
+@router.get("/investigations/{job_id}")
+def get_investigation(job_id: int, db: Session = Depends(get_db)):
+    job = db.get(InvestigationJob, job_id)
+    if job is None:
+        raise HTTPException(404, "Investigation job not found")
+    return _job_out(job)
