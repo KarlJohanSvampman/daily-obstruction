@@ -100,3 +100,18 @@
 .bulk-report span,.bulk-report details{color:#718078;font-size:10px}
 .bulk-report p{margin:5px 0}
 @media(max-width:700px){.source-heading-actions{align-items:stretch;flex-direction:column}.bulk-category-grid{grid-template-columns:1fr 1fr}}
+
+
+/* Official institutional evidence retrieval */
+.institutional-retrieval{margin-bottom:15px}
+.institutional-retrieval-controls{display:flex;align-items:flex-end;gap:12px;flex-wrap:wrap}
+.institutional-retrieval-controls label{display:flex;flex-direction:column;gap:6px;min-width:min(360px,100%);flex:1;color:#7e8b80;font-size:10px}
+.institutional-retrieval-controls select{width:100%;padding:9px;border:1px solid #e1e6df;border-radius:4px;background:#fff;color:#4d5b50;font:inherit;font-size:10px}
+.institutional-retrieval-report{display:flex;flex-direction:column;gap:5px;margin-top:13px;padding:12px;border:1px solid #dfe9dc;border-radius:5px;background:#f4f7f1;color:#536b58;font-size:10px}
+.institutional-retrieval-report span,.institutional-retrieval-report p,.institutional-retrieval-report small{margin:0;color:#77857a;font-size:9px;line-height:1.5}
+.institutional-retrieval-report p{padding-top:5px;border-top:1px solid #e4ebe1}
+.evidence-provenance{display:block;margin-top:5px;color:#859286;font-size:8px;overflow-wrap:anywhere}
+.retrieved-source-content{margin-top:8px;padding:8px 10px;background:#f7f8f5;border:1px solid #e8ebe4;border-radius:4px;color:#637266;font-size:9px}
+.retrieved-source-content summary{cursor:pointer;font-weight:650}
+.retrieved-source-content pre{max-height:300px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;margin:9px 0 0;font:9px/1.6 ui-monospace,SFMono-Regular,Consolas,monospace;color:#59675d}
+@media(max-width:600px){.institutional-retrieval-controls{align-items:stretch;flex-direction:column}.institutional-retrieval-controls label{min-width:0}.institutional-retrieval-controls button{width:100%}}
