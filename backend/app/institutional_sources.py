@@ -14,6 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.core.database import get_db
 from app.investigation import enqueue_for_all_editions
 from app.models import Conflict, InstitutionalSourceSync, InvestigationJob, PublicationEditionProfile, ResearchEvidence
