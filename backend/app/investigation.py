@@ -105,7 +105,7 @@ class OpenAICompatibleProvider:
             "Compare retrieved institutional material with article claims, noting disagreements, definitions, dates and coverage limitations. "
             "Coverage volume is not importance. Do not equate media attention with newsworthiness. "
             "Return one JSON object with keys: summary, claims, omissions, perspectives, research_tasks, "
-            "uncertainties, newsworthiness. claims is an array of objects {text, article_ids, evidence_ids, caveat}; "
+            "uncertainties, newsworthiness. claims is an array of objects {text, article_ids, evidence_ids, caveat, verification}. verification is {status, rationale, supporting_article_ids, contradicting_article_ids, supporting_evidence_ids, contradicting_evidence_ids}; status must be supported, contradicted, mixed, or insufficient. Assess the supplied material only: "supported" means the cited material directly supports the claim, "contradicted" means supplied material directly conflicts, "mixed" means material supports and conflicts, and "insufficient" means the supplied material cannot establish it. Do not treat a publisher repeating a claim as independent verification. Cite only supplied IDs; explain source limitations and distinguish direct evidence from an article merely reporting an assertion. "
             "omissions and perspectives are arrays of strings; research_tasks is an array of "
             "{question, institution_names, why_it_matters}; uncertainties is an array of strings; "
             "newsworthiness is {score, rationale}. Score may be null or 0-100 and must explain its basis."
@@ -185,11 +185,29 @@ def validate_analysis(result: dict, snapshot: dict) -> dict:
         refs = claim.get("article_ids", [])
         if not isinstance(refs, list):
             refs = []
+        safe_article_ids = [item for item in refs if item in article_ids]
+        raw_evidence_ids = claim.get("evidence_ids", [])
+        safe_evidence_ids = [item for item in raw_evidence_ids if item in evidence_ids] if isinstance(raw_evidence_ids, list) else []
+        raw_verification = claim.get("verification") if isinstance(claim.get("verification"), dict) else {}
+        status_value = raw_verification.get("status")
+        if status_value not in {"supported", "contradicted", "mixed", "insufficient"}:
+            status_value = "insufficient"
+        def valid_ids(key, allowed):
+            values = raw_verification.get(key, [])
+            return list(dict.fromkeys(value for value in values if value in allowed)) if isinstance(values, list) else []
         safe_claims.append({
             "text": claim["text"][:4000],
-            "article_ids": [item for item in refs if item in article_ids],
-            "evidence_ids": [item for item in claim.get("evidence_ids", []) if item in evidence_ids] if isinstance(claim.get("evidence_ids", []), list) else [],
+            "article_ids": safe_article_ids,
+            "evidence_ids": safe_evidence_ids,
             "caveat": str(claim.get("caveat") or "")[:2000],
+            "verification": {
+                "status": status_value,
+                "rationale": str(raw_verification.get("rationale") or "No verification rationale supplied.")[:3000],
+                "supporting_article_ids": valid_ids("supporting_article_ids", article_ids),
+                "contradicting_article_ids": valid_ids("contradicting_article_ids", article_ids),
+                "supporting_evidence_ids": valid_ids("supporting_evidence_ids", evidence_ids),
+                "contradicting_evidence_ids": valid_ids("contradicting_evidence_ids", evidence_ids),
+            },
         })
     safe_tasks = []
     for task in tasks[:40]:
@@ -222,6 +240,12 @@ def validate_analysis(result: dict, snapshot: dict) -> dict:
         "source_index": [
             {"article_id": item["id"], "title": item["title"], "url": item["url"], "publisher": item["publisher"]}
             for item in snapshot.get("articles", [])
+        ],
+        "evidence_index": [
+            {"evidence_id": item["id"], "title": item.get("source_title"), "url": item.get("source_url"),
+             "publisher": item.get("publisher"), "category": item.get("category"),
+             "retrieved_at": item.get("retrieved_at"), "content_hash": item.get("content_hash")}
+            for item in snapshot.get("existing_evidence", []) if item.get("id") is not None
         ],
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "model": settings.ai_model,
