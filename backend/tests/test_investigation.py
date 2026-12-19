@@ -70,11 +70,12 @@ def test_analysis_output_references_only_known_article_and_institution_ids(inves
     # validate the schema against an explicit, deterministic input snapshot.
     snapshot = {
         "articles": [{"id": 7, "title": "Original report", "url": "https://example.test/a", "publisher": "Example"}],
+        "existing_evidence": [{"id": 12, "source_title": "Official statistics", "source_url": "https://example.test/data", "publisher": "Statistics Office", "category": "statistics", "retrieved_at": "2026-12-19T10:00:00+00:00", "content_hash": "abc"}],
         "edition": {"institution_sources": [{"name": "Statistics Sweden", "url": "https://www.scb.se"}]},
     }
     result = validate_analysis({
         "summary": "Coverage is limited.",
-        "claims": [{"text": "The council approved a plan.", "article_ids": [7, 999], "caveat": "One report"}],
+        "claims": [{"text": "The council approved a plan.", "article_ids": [7, 999], "evidence_ids": [12, 999], "caveat": "One report", "verification": {"status": "mixed", "rationale": "The official dataset partly conflicts.", "supporting_article_ids": [7, 999], "contradicting_evidence_ids": [12, 999]}}],
         "omissions": ["No impact data is supplied."],
         "perspectives": ["Residents are not directly quoted."],
         "research_tasks": [{"question": "Find impact data", "institution_names": ["Statistics Sweden", "Invented office"], "why_it_matters": "Quantify impact"}],
@@ -82,6 +83,11 @@ def test_analysis_output_references_only_known_article_and_institution_ids(inves
         "newsworthiness": {"score": 55, "rationale": "Limited evidence."},
     }, snapshot)
     assert result["claims"][0]["article_ids"] == [7]
+    assert result["claims"][0]["evidence_ids"] == [12]
+    assert result["claims"][0]["verification"]["status"] == "mixed"
+    assert result["claims"][0]["verification"]["supporting_article_ids"] == [7]
+    assert result["claims"][0]["verification"]["contradicting_evidence_ids"] == [12]
+    assert result["evidence_index"][0]["evidence_id"] == 12
     assert result["research_tasks"][0]["institution_names"] == ["Statistics Sweden"]
     assert result["newsworthiness"]["score"] == 55
     assert "not a measure" in result["newsworthiness"]["caveat"]
