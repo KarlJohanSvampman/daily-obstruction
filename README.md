@@ -101,3 +101,8 @@ Then repeat the launch, migration and seed commands. The separate project name i
 ### Official institutional evidence retrieval
 
 For a conflict and enabled national edition, request retrieval from up to five configured institutional directory entries with `POST /api/conflicts/{conflict_id}/research/retrieve?profile_id={profile_id}`. The service fetches only HTTPS pages, rejects non-public DNS addresses, does not follow redirects or use environment proxies, accepts bounded text/HTML/JSON/XML responses, and stores the retrieved text with timestamp, content hash, content type, HTTP status and source attribution. Unchanged content is not duplicated. A fresh AI investigation is queued when new evidence is saved. Retrieved pages are supplied to the model as untrusted source material; official status alone does not make a claim verified. Configure the institution directory with direct final HTTPS URLs; redirects are deliberately not followed.
+
+
+### Automatic institutional source refresh
+
+The RSS worker automatically checks configured institutional pages when an edition-specific investigation is queued, and refreshes previously used sources periodically. Per conflict, edition and URL, successful retrievals are refreshed after `INSTITUTIONAL_SOURCE_REFRESH_HOURS` (default 24); failed requests use `INSTITUTIONAL_SOURCE_RETRY_HOURS` backoff (default 6). The worker limits retrieval to `INSTITUTIONAL_SOURCE_FETCHES_PER_CYCLE` attempts per cycle (default 10). New content supersedes stale queued investigation snapshots and queues fresh analyses. Unchanged content is not duplicated. Manual retrieval in the Research workspace remains available and forces a refresh of the configured sources.

@@ -138,6 +138,24 @@ class ResearchEvidence(Base):
     added_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
 
+class InstitutionalSourceSync(Base):
+    __tablename__ = "institutional_source_syncs"
+    __table_args__ = (
+        UniqueConstraint("conflict_id", "profile_id", "source_url", name="uq_inst_sync_conflict_profile_url"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    conflict_id: Mapped[int] = mapped_column(ForeignKey("conflicts.id", ondelete="CASCADE"), nullable=False, index=True)
+    profile_id: Mapped[int] = mapped_column(ForeignKey("publication_edition_profiles.id", ondelete="CASCADE"), nullable=False, index=True)
+    source_name: Mapped[str] = mapped_column(String(200), nullable=False)
+    source_url: Mapped[str] = mapped_column(String(2048), nullable=False)
+    last_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_success_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_content_hash: Mapped[str | None] = mapped_column(String(64))
+    last_error: Mapped[str | None] = mapped_column(Text)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+
 class NewsworthinessAssessment(Base):
     __tablename__ = "newsworthiness_assessments"
 

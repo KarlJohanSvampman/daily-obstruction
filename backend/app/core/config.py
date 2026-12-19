@@ -13,6 +13,9 @@ class Settings(BaseSettings):
     ai_api_key: str = ''
     ai_model: str = ''
     ai_timeout_seconds: int = 90
+    institutional_source_refresh_hours: int = 24
+    institutional_source_retry_hours: int = 6
+    institutional_source_fetches_per_cycle: int = 10
 
     model_config = SettingsConfigDict(env_file='.env', env_file_encoding='utf-8', extra='ignore')
 

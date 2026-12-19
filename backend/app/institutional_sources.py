@@ -6,7 +6,7 @@ import json
 import logging
 import socket
 import ssl
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
 from urllib.parse import urlparse
 
@@ -14,9 +14,10 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.core.database import get_db
 from app.investigation import enqueue_for_all_editions
-from app.models import Conflict, PublicationEditionProfile, ResearchEvidence
+from app.models import Conflict, InstitutionalSourceSync, InvestigationJob, PublicationEditionProfile, ResearchEvidence
 
 logger = logging.getLogger("daily_obstruction.institutional_sources")
 router = APIRouter(tags=["institutional sources"])
@@ -143,6 +144,148 @@ def fetch_official_source(url: str) -> dict:
         connection.close()
 
 
+def _as_utc(value: datetime | None) -> datetime | None:
+    if value is None:
+        return None
+    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+
+
+def refresh_institutional_sources(
+    db: Session,
+    conflict_id: int,
+    profile_id: int,
+    *,
+    force: bool = False,
+    max_sources: int = MAX_SOURCES_PER_REQUEST,
+    now: datetime | None = None,
+) -> dict:
+    """Refresh due sources with per-conflict/edition freshness and failure backoff."""
+    conflict = db.get(Conflict, conflict_id)
+    if conflict is None:
+        raise ValueError("Conflict not found")
+    profile = db.get(PublicationEditionProfile, profile_id)
+    if profile is None or not profile.enabled:
+        raise ValueError("Enabled national edition not found")
+    directory = profile.institution_sources or []
+    if not directory:
+        raise ValueError("This national edition has no institutional sources configured")
+
+    current = _as_utc(now or datetime.now(timezone.utc))
+    refresh_after = timedelta(hours=max(1, settings.institutional_source_refresh_hours))
+    retry_after = timedelta(hours=max(1, settings.institutional_source_retry_hours))
+    results = []
+    changed = False
+    attempted = 0
+
+    for institution in directory:
+        if attempted >= max(0, max_sources):
+            break
+        if not isinstance(institution, dict):
+            continue
+        name = str(institution.get("name") or "Unnamed institution")[:200]
+        url = str(institution.get("url") or "")[:2048]
+        if not url:
+            results.append({"institution": name, "status": "failed", "reason": "Institution URL is missing"})
+            continue
+
+        sync = db.scalar(select(InstitutionalSourceSync).where(
+            InstitutionalSourceSync.conflict_id == conflict_id,
+            InstitutionalSourceSync.profile_id == profile_id,
+            InstitutionalSourceSync.source_url == url,
+        ))
+        if sync is None:
+            sync = InstitutionalSourceSync(
+                conflict_id=conflict_id, profile_id=profile_id,
+                source_name=name, source_url=url,
+            )
+            db.add(sync)
+            db.flush()
+
+        last_success = _as_utc(sync.last_success_at)
+        last_attempt = _as_utc(sync.last_attempt_at)
+        if not force:
+            if last_success and current - last_success < refresh_after:
+                results.append({"institution": name, "status": "fresh", "last_success_at": last_success.isoformat()})
+                continue
+            if sync.last_error and last_attempt and current - last_attempt < retry_after:
+                results.append({"institution": name, "status": "backoff", "reason": sync.last_error})
+                continue
+
+        attempted += 1
+        sync.source_name = name
+        sync.last_attempt_at = current
+        sync.last_error = None
+        db.commit()
+        try:
+            fetched = fetch_official_source(url)
+            existing = db.scalar(select(ResearchEvidence).where(
+                ResearchEvidence.conflict_id == conflict_id,
+                ResearchEvidence.source_url == url,
+                ResearchEvidence.content_hash == fetched["content_hash"],
+            ))
+            if existing is None:
+                item = ResearchEvidence(
+                    conflict_id=conflict_id, category="official_source", claim=fetched["content"],
+                    source_title=name, source_url=url, publisher=name, reliability=3,
+                    limitations="Automatically retrieved official-source page. The source's authority does not establish that every statement is complete or correct; inspect date, scope and methodology.",
+                    source_content=fetched["content"], retrieved_at=fetched["retrieved_at"],
+                    content_hash=fetched["content_hash"], content_type=fetched["content_type"],
+                    http_status=fetched["http_status"],
+                )
+                db.add(item)
+                db.flush()
+                changed = True
+                status_value = "retrieved"
+                evidence_id = item.id
+            else:
+                status_value = "unchanged"
+                evidence_id = existing.id
+            sync.last_success_at = fetched["retrieved_at"]
+            sync.last_content_hash = fetched["content_hash"]
+            sync.last_error = None
+            db.commit()
+            results.append({"institution": name, "status": status_value, "evidence_id": evidence_id,
+                            "content_chars": len(fetched["content"]), "retrieved_at": fetched["retrieved_at"].isoformat()})
+        except Exception as exc:
+            db.rollback()
+            sync = db.scalar(select(InstitutionalSourceSync).where(
+                InstitutionalSourceSync.conflict_id == conflict_id,
+                InstitutionalSourceSync.profile_id == profile_id,
+                InstitutionalSourceSync.source_url == url,
+            ))
+            if sync is not None:
+                sync.last_attempt_at = current
+                sync.last_error = f"{type(exc).__name__}: {exc}"[:1000]
+                db.commit()
+            logger.warning("Institution retrieval failed for conflict_id=%s institution=%s: %s", conflict_id, name, type(exc).__name__)
+            results.append({"institution": name, "status": "failed", "reason": str(exc)[:300]})
+
+    if changed:
+        # The queued jobs were built before this evidence arrived. Supersede those
+        # stale snapshots, then enqueue fresh edition-specific investigations.
+        db.query(InvestigationJob).filter(
+            InvestigationJob.conflict_id == conflict_id,
+            InvestigationJob.status == "queued",
+        ).update({"status": "superseded"}, synchronize_session=False)
+        db.commit()
+        try:
+            enqueue_for_all_editions(db, conflict_id)
+        except Exception:
+            db.rollback()
+            logger.exception("Could not queue updated investigation after institutional retrieval")
+
+    return {
+        "conflict_id": conflict_id, "profile_id": profile_id,
+        "retrieved": sum(x["status"] == "retrieved" for x in results),
+        "unchanged": sum(x["status"] == "unchanged" for x in results),
+        "failed": sum(x["status"] == "failed" for x in results),
+        "fresh": sum(x["status"] == "fresh" for x in results),
+        "backoff": sum(x["status"] == "backoff" for x in results),
+        "attempted": attempted, "results": results,
+        "note": "Retrieved content is stored with provenance and supplied to AI as untrusted evidence, not treated as verified truth.",
+    }
+
+
 @router.post("/conflicts/{conflict_id}/research/retrieve")
 def retrieve_institutional_sources(conflict_id: int, profile_id: int, db: Session = Depends(get_db)):
     conflict = db.get(Conflict, conflict_id)
@@ -151,51 +294,6 @@ def retrieve_institutional_sources(conflict_id: int, profile_id: int, db: Sessio
     profile = db.get(PublicationEditionProfile, profile_id)
     if profile is None or not profile.enabled:
         raise HTTPException(404, "Enabled national edition not found")
-    directory = profile.institution_sources or []
-    if not directory:
+    if not (profile.institution_sources or []):
         raise HTTPException(422, "This national edition has no institutional sources configured")
-    results = []
-    changed = False
-    for institution in directory[:MAX_SOURCES_PER_REQUEST]:
-        name = str(institution.get("name") or "Unnamed institution")[:200]
-        url = str(institution.get("url") or "")[:2048]
-        try:
-            fetched = fetch_official_source(url)
-            existing = db.scalar(select(ResearchEvidence).where(
-                ResearchEvidence.conflict_id == conflict_id,
-                ResearchEvidence.source_url == url,
-                ResearchEvidence.content_hash == fetched["content_hash"],
-            ))
-            if existing is not None:
-                results.append({"institution": name, "status": "unchanged", "evidence_id": existing.id})
-                continue
-            item = ResearchEvidence(
-                conflict_id=conflict_id, category="official_source", claim=fetched["content"],
-                source_title=name, source_url=url, publisher=name, reliability=3,
-                limitations="Automatically retrieved official-source page. The source's authority does not establish that every statement is complete or correct; inspect date, scope and methodology.",
-                source_content=fetched["content"], retrieved_at=fetched["retrieved_at"],
-                content_hash=fetched["content_hash"], content_type=fetched["content_type"],
-                http_status=fetched["http_status"],
-            )
-            db.add(item)
-            db.flush()
-            results.append({"institution": name, "status": "retrieved", "evidence_id": item.id,
-                            "content_chars": len(fetched["content"]), "retrieved_at": fetched["retrieved_at"].isoformat()})
-            changed = True
-        except Exception as exc:
-            logger.warning("Institution retrieval failed for conflict_id=%s institution=%s: %s", conflict_id, name, type(exc).__name__)
-            results.append({"institution": name, "status": "failed", "reason": str(exc)[:300]})
-    if changed:
-        db.commit()
-        try:
-            enqueue_for_all_editions(db, conflict_id)
-        except Exception:
-            db.rollback()
-            logger.exception("Could not queue updated investigation after institutional retrieval")
-    else:
-        db.rollback()
-    return {"conflict_id": conflict_id, "profile_id": profile_id,
-            "retrieved": sum(x["status"] == "retrieved" for x in results),
-            "unchanged": sum(x["status"] == "unchanged" for x in results),
-            "failed": sum(x["status"] == "failed" for x in results), "results": results,
-            "note": "Retrieved content is stored with provenance and supplied to AI as untrusted evidence, not treated as verified truth."}
+    return refresh_institutional_sources(db, conflict_id, profile_id, force=True)
