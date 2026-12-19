@@ -11,6 +11,9 @@ from app.editions import EDITION_TIMEZONE, edition_period, find_existing_edition
 from app.models import Edition, Source, WorkerHeartbeat
 from app.conflicts import auto_discover_conflicts
 from app.investigation import process_queued_investigations
+from app.institutional_sources import refresh_institutional_sources
+from app.core.config import settings
+from app.models import Conflict, InstitutionalSourceSync, InvestigationJob, PublicationEditionProfile
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger("daily_obstruction.poller")
@@ -82,6 +85,61 @@ def generate_scheduled_editions(now: datetime | None = None) -> int:
     return generated
 
 
+def refresh_due_institutional_sources(limit: int | None = None) -> int:
+    """Refresh institutional pages for queued investigations and due active conflicts."""
+    source_limit = limit if limit is not None else settings.institutional_source_fetches_per_cycle
+    if source_limit <= 0:
+        return 0
+    now = datetime.now(timezone.utc)
+    pairs: list[tuple[int, int]] = []
+    with SessionLocal() as db:
+        queued = db.execute(
+            select(InvestigationJob.conflict_id, InvestigationJob.profile_id)
+            .where(InvestigationJob.status == "queued", InvestigationJob.profile_id.is_not(None))
+            .distinct().limit(10)
+        ).all()
+        pairs.extend((int(row[0]), int(row[1])) for row in queued)
+
+        refresh_cutoff = now - timedelta(hours=max(1, settings.institutional_source_refresh_hours))
+        due = db.execute(
+            select(InstitutionalSourceSync.conflict_id, InstitutionalSourceSync.profile_id)
+            .join(Conflict, Conflict.id == InstitutionalSourceSync.conflict_id)
+            .join(PublicationEditionProfile, PublicationEditionProfile.id == InstitutionalSourceSync.profile_id)
+            .where(
+                Conflict.status != "closed",
+                PublicationEditionProfile.enabled.is_(True),
+                or_(InstitutionalSourceSync.last_success_at.is_(None),
+                    InstitutionalSourceSync.last_success_at <= refresh_cutoff),
+            )
+            .distinct().limit(10)
+        ).all()
+        pairs.extend((int(row[0]), int(row[1])) for row in due)
+
+        processed_pairs = set()
+        attempted = 0
+        for conflict_id, profile_id in pairs:
+            pair = (conflict_id, profile_id)
+            if pair in processed_pairs or attempted >= source_limit:
+                continue
+            processed_pairs.add(pair)
+            try:
+                result = refresh_institutional_sources(
+                    db, conflict_id, profile_id, force=False,
+                    max_sources=source_limit - attempted, now=now,
+                )
+                attempted += result["attempted"]
+                if result["attempted"]:
+                    logger.info(
+                        "Institutional refresh conflict_id=%s profile_id=%s attempted=%s retrieved=%s unchanged=%s failed=%s",
+                        conflict_id, profile_id, result["attempted"], result["retrieved"],
+                        result["unchanged"], result["failed"],
+                    )
+            except Exception:
+                db.rollback()
+                logger.exception("Institutional refresh failed conflict_id=%s profile_id=%s", conflict_id, profile_id)
+        return attempted
+
+
 def record_worker_heartbeat(
     *,
     last_success: bool,
@@ -112,12 +170,13 @@ def record_worker_heartbeat(
 def run_once() -> dict:
     """Run one worker cycle and persist its result, making failures observable."""
     started = perf_counter()
-    metrics = {"sources_polled": 0, "provisional_conflicts_discovered": 0, "editions_generated": 0, "investigations_processed": 0}
+    metrics = {"sources_polled": 0, "provisional_conflicts_discovered": 0, "editions_generated": 0, "investigations_processed": 0, "institutional_sources_refreshed": 0}
     try:
         metrics["sources_polled"] = poll_due_sources()
         with SessionLocal() as db:
             metrics["provisional_conflicts_discovered"] = auto_discover_conflicts(db)
         metrics["editions_generated"] = generate_scheduled_editions()
+        metrics["institutional_sources_refreshed"] = refresh_due_institutional_sources()
         metrics["investigations_processed"] = process_queued_investigations()
         record_worker_heartbeat(
             last_success=True,

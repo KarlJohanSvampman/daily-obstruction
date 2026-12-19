@@ -76,3 +76,91 @@ def test_retrieve_endpoint_persists_provenance_and_queues_updated_analysis(monke
         app.dependency_overrides.clear()
         Base.metadata.drop_all(bind=engine)
         engine.dispose()
+
+
+
+def test_refresh_is_freshness_aware_and_avoids_duplicate_evidence(monkeypatch):
+    from datetime import timedelta
+    from app.institutional_sources import refresh_institutional_sources
+    from app.models import InstitutionalSourceSync, ResearchEvidence
+
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    TestingSession = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+    Base.metadata.create_all(bind=engine)
+    now = datetime.now(timezone.utc)
+    with TestingSession() as db:
+        conflict = Conflict(title="Water allocation dispute")
+        profile = PublicationEditionProfile(
+            country_code="SE", country_name="Sweden", language_code="sv-SE",
+            title="Edition", slug="sync-edition", timezone="Europe/Stockholm",
+            institution_sources=[{"name":"Statistics Office","url":"https://stats.example.org/report"}],
+            enabled=True,
+        )
+        db.add_all([conflict, profile])
+        db.commit()
+        ids = conflict.id, profile.id
+
+    fetched_calls = []
+    monkeypatch.setattr("app.institutional_sources.fetch_official_source", lambda url: (
+        fetched_calls.append(url) or {
+            "content":"Official figures and methodology details. " * 4,
+            "content_hash":"b" * 64,"content_type":"text/html","http_status":200,
+            "retrieved_at":now,
+        }
+    ))
+    monkeypatch.setattr("app.institutional_sources.enqueue_for_all_editions", lambda db, conflict_id: [])
+    try:
+        with TestingSession() as db:
+            first = refresh_institutional_sources(db, *ids, now=now)
+            assert first["retrieved"] == 1
+            second = refresh_institutional_sources(db, *ids, now=now + timedelta(hours=1))
+            assert second["attempted"] == 0
+            assert second["fresh"] == 1
+            assert len(fetched_calls) == 1
+            assert db.query(ResearchEvidence).count() == 1
+            sync = db.query(InstitutionalSourceSync).one()
+            assert sync.last_success_at is not None
+            assert sync.last_content_hash == "b" * 64
+    finally:
+        Base.metadata.drop_all(bind=engine)
+        engine.dispose()
+
+
+def test_refresh_failure_uses_retry_backoff(monkeypatch):
+    from datetime import timedelta
+    from app.institutional_sources import refresh_institutional_sources
+    from app.models import InstitutionalSourceSync
+
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    TestingSession = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+    Base.metadata.create_all(bind=engine)
+    now = datetime.now(timezone.utc)
+    with TestingSession() as db:
+        conflict = Conflict(title="Transit funding dispute")
+        profile = PublicationEditionProfile(
+            country_code="NO", country_name="Norway", language_code="no",
+            title="Edition", slug="sync-norway", timezone="Europe/Oslo",
+            institution_sources=[{"name":"Statistics Office","url":"https://stats.example.org/report"}],
+            enabled=True,
+        )
+        db.add_all([conflict, profile])
+        db.commit()
+        ids = conflict.id, profile.id
+
+    calls = []
+    def fail(url):
+        calls.append(url)
+        raise ValueError("temporary network error")
+    monkeypatch.setattr("app.institutional_sources.fetch_official_source", fail)
+    try:
+        with TestingSession() as db:
+            first = refresh_institutional_sources(db, *ids, now=now)
+            second = refresh_institutional_sources(db, *ids, now=now + timedelta(hours=1))
+            assert first["failed"] == 1
+            assert second["backoff"] == 1
+            assert len(calls) == 1
+            sync = db.query(InstitutionalSourceSync).one()
+            assert "temporary network error" in sync.last_error
+    finally:
+        Base.metadata.drop_all(bind=engine)
+        engine.dispose()
