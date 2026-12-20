@@ -1,4 +1,4 @@
-"""Persistent daily snapshots of monitored-media attention.
+"""Persistent daily snapshots and comparative media-attention triage.
 
 Attention is measured independently from real-world significance. Repeated
 syndicated material is exposed rather than silently treated as independent
@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session, selectinload
 from app.core.database import get_db
 from app.models import (
     Conflict, ConflictArticle, ConflictDevelopment, DailyMediaAttentionSnapshot,
-    DevelopmentArticle, Source, SourceArticle,
+    NewsworthinessAssessment, SourceArticle,
 )
 
 router = APIRouter(tags=["media attention"])
@@ -114,6 +114,88 @@ def _snapshot_out(item: DailyMediaAttentionSnapshot) -> dict:
     }
 
 
+def _percentile_ranks(values: dict[int, float]) -> dict[int, float]:
+    """Average-rank percentiles; tied values receive the same percentile."""
+    if not values:
+        return {}
+    ordered = sorted(values.items(), key=lambda item: item[1])
+    ranks: dict[int, float] = {}
+    index = 0
+    count = len(ordered)
+    while index < count:
+        end = index + 1
+        while end < count and ordered[end][1] == ordered[index][1]:
+            end += 1
+        # Midpoint rank, expressed on a 0-100 scale. A single item is neutral.
+        percentile = 50.0 if count == 1 else ((index + end - 1) / 2) / (count - 1) * 100
+        for conflict_id, _ in ordered[index:end]:
+            ranks[conflict_id] = round(percentile, 1)
+        index = end
+    return ranks
+
+
+def build_attention_discrepancy(records: list[dict], minimum_snapshot_days: int = 7) -> dict:
+    """Compare within-cohort percentiles without treating missing data as zero."""
+    comparable = [
+        item for item in records
+        if item.get("newsworthiness_score") is not None
+        and item.get("snapshot_days", 0) >= minimum_snapshot_days
+    ]
+    news_ranks = _percentile_ranks({
+        item["conflict_id"]: float(item["newsworthiness_score"]) for item in comparable
+    })
+    attention_ranks = _percentile_ranks({
+        item["conflict_id"]: float(item["unique_reporting_articles"]) for item in comparable
+    })
+    output = []
+    for item in records:
+        row = dict(item)
+        conflict_id = item["conflict_id"]
+        if conflict_id not in news_ranks or conflict_id not in attention_ranks:
+            row.update({
+                "newsworthiness_percentile": None,
+                "attention_percentile": None,
+                "discrepancy": None,
+                "triage_signal": "insufficient_data",
+            })
+        else:
+            news_rank = news_ranks[conflict_id]
+            attention_rank = attention_ranks[conflict_id]
+            discrepancy = round(news_rank - attention_rank, 1)
+            signal = (
+                "potentially_undercovered" if discrepancy >= 25
+                else "potentially_overcovered" if discrepancy <= -25
+                else "roughly_proportional"
+            )
+            row.update({
+                "newsworthiness_percentile": news_rank,
+                "attention_percentile": attention_rank,
+                "discrepancy": discrepancy,
+                "triage_signal": signal,
+            })
+        output.append(row)
+    output.sort(
+        key=lambda item: (
+            item["discrepancy"] is None,
+            -(item["discrepancy"] or 0),
+            item["title"].casefold(),
+        )
+    )
+    return {
+        "comparison_basis": "Percentile ranks within the currently comparable active/review conflict cohort.",
+        "minimum_snapshot_days": minimum_snapshot_days,
+        "comparable_conflict_count": len(comparable),
+        "items": output,
+        "caveat": (
+            "This is an editorial triage signal, not evidence of media bias, "
+            "neglect or objective importance. Newsworthiness scores are editorial "
+            "assessments; attention reflects only configured feeds. Repeated "
+            "syndicated articles are excluded from unique reporting volume. "
+            "Missing assessments or insufficient snapshot history are not scored."
+        ),
+    }
+
+
 @router.get("/conflicts/{conflict_id}/attention-trend")
 def conflict_attention_trend(
     conflict_id: int,
@@ -155,3 +237,63 @@ def conflict_attention_trend(
         "daily": daily,
         "caveat": "Snapshots measure reporting in configured feeds, not real-world importance. Missing snapshot days mean no historical snapshot was recorded, not zero coverage.",
     }
+
+
+@router.get("/attention-discrepancy")
+def attention_discrepancy(
+    days: int = Query(default=30, ge=7, le=365),
+    minimum_snapshot_days: int = Query(default=7, ge=1, le=365),
+    db: Session = Depends(get_db),
+):
+    """Rank current conflicts by the gap between assessed significance and feed attention."""
+    today = datetime.now(timezone.utc).date()
+    start = today - timedelta(days=days - 1)
+    conflicts = db.scalars(
+        select(Conflict)
+        .where(Conflict.status.in_({"active", "review"}))
+        .order_by(Conflict.title.asc())
+    ).all()
+    conflict_ids = [item.id for item in conflicts]
+    if not conflict_ids:
+        return build_attention_discrepancy([], minimum_snapshot_days)
+
+    assessments = db.scalars(
+        select(NewsworthinessAssessment)
+        .where(NewsworthinessAssessment.conflict_id.in_(conflict_ids))
+        .order_by(NewsworthinessAssessment.assessed_at.desc(), NewsworthinessAssessment.id.desc())
+    ).all()
+    latest = {}
+    for assessment in assessments:
+        latest.setdefault(assessment.conflict_id, assessment)
+
+    snapshots = db.scalars(
+        select(DailyMediaAttentionSnapshot).where(
+            DailyMediaAttentionSnapshot.conflict_id.in_(conflict_ids),
+            DailyMediaAttentionSnapshot.snapshot_date >= start,
+            DailyMediaAttentionSnapshot.snapshot_date <= today,
+        )
+    ).all()
+    grouped: dict[int, list] = {}
+    for snapshot in snapshots:
+        grouped.setdefault(snapshot.conflict_id, []).append(snapshot)
+
+    records = []
+    for conflict in conflicts:
+        history = grouped.get(conflict.id, [])
+        assessment = latest.get(conflict.id)
+        records.append({
+            "conflict_id": conflict.id,
+            "title": conflict.title,
+            "status": conflict.status,
+            "newsworthiness_score": assessment.score if assessment else None,
+            "assessment_at": assessment.assessed_at.isoformat() if assessment else None,
+            "snapshot_days": len(history),
+            "unique_reporting_articles": sum(
+                max(0, item.article_count - item.repeated_article_count) for item in history
+            ),
+            "unique_outlets": len({
+                (item.snapshot_date, item.unique_outlet_count) for item in history
+            }),
+            "window_days": days,
+        })
+    return build_attention_discrepancy(records, minimum_snapshot_days)
