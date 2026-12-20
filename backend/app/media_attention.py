@@ -291,7 +291,9 @@ def attention_discrepancy(
             "unique_reporting_articles": sum(
                 max(0, item.article_count - item.repeated_article_count) for item in history
             ),
-            "outlet_days": sum(item.unique_outlet_count for item in history),
+            "unique_outlets": len({
+                (item.snapshot_date, item.unique_outlet_count) for item in history
+            }),
             "window_days": days,
         })
     return build_attention_discrepancy(records, minimum_snapshot_days)

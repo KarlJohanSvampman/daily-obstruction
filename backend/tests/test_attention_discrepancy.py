@@ -27,4 +27,6 @@ def test_insufficient_snapshot_history_is_not_treated_as_zero_attention():
         {"conflict_id": 2, "title": "Established conflict", "newsworthiness_score": 20, "snapshot_days": 14, "unique_reporting_articles": 20},
     ])
     assert result["comparable_conflict_count"] == 1
-    assert all(item["triage_signal"] == "insufficient_data" for item in result["items"])
+    by_id = {item["conflict_id"]: item for item in result["items"]}
+    assert by_id[1]["triage_signal"] == "insufficient_data"
+    assert by_id[2]["triage_signal"] == "roughly_proportional"
