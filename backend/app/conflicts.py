@@ -55,7 +55,7 @@ class DevelopmentUpdate(BaseModel):
 
 
 def _development_out(item: ConflictDevelopment) -> dict:
-    links = sorted(item.article_links, key=lambda link: link.article.published_at or datetime.min.replace(tzinfo=timezone.utc))
+    links = sorted(item.article_links, key=lambda link: link.article.published_at.isoformat() if link.article.published_at else "")
     return {
         "id": item.id, "conflict_id": item.conflict_id, "title": item.title,
         "summary": item.summary, "development_type": item.development_type,
