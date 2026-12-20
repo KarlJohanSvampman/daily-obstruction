@@ -124,15 +124,12 @@ function FilteringRules() {
 
 type ConflictArticleView = {id:number;title:string;url:string;summary:string|null;published_at:string|null;source_id:number;source_name:string;match_method:string;match_score:number|null};
 type TrackedConflict = {id:number;title:string;description:string|null;status:'active'|'review'|'closed';created_at:string;updated_at:string;article_count:number;source_count:number;articles:ConflictArticleView[]};
-type CoverageRow = {conflict_id:number;title:string;status:string;window_days:number;article_count:number;source_count:number;undated_article_count:number;daily:{date:string;article_count:number}[];sources:{source_id:number;source_name:string;article_count:number}[]};
-type CoverageSummary = {window_days:number;total_article_count:number;total_source_count:number;conflict_count:number;conflicts:CoverageRow[]};
 type CandidateGroup = {lead_title:string;article_count:number;confidence:number;matching_terms:string[];articles:{id:number;title:string;url:string;summary:string|null;published_at:string|null;source_id:number;source_name:string}[]};
 type ConflictDevelopment = {id:number;conflict_id:number;title:string;summary:string;development_type:string;occurred_at:string|null;status:string;confidence:number|null;articles:{id:number;title:string;url:string;published_at:string|null;publisher:string}[]};
 
 function ConflictWorkspace({tab}:{tab:string}) {
   const [conflicts,setConflicts]=useState<TrackedConflict[]>([]);
   const [groups,setGroups]=useState<CandidateGroup[]>([]);
-  const [coverage,setCoverage]=useState<CoverageSummary|null>(null);
   const [coverageDays,setCoverageDays]=useState(30);
   const [coverageLoading,setCoverageLoading]=useState(false);
   const [loading,setLoading]=useState(true);

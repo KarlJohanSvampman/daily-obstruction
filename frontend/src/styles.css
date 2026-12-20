@@ -129,3 +129,23 @@
 .development-fields{display:grid;grid-template-columns:1fr 1fr;gap:12px}
 .development-form select[multiple]{min-height:90px}
 @media(max-width:640px){.development-fields{grid-template-columns:1fr}.development-heading,.development-item-head{align-items:flex-start;flex-direction:column}}
+
+
+/* Cohort-normalised attention discrepancy workspace */
+.discrepancy-page .discrepancy-guidance{margin:14px 0 16px}
+.discrepancy-summary{margin:12px 0 16px}
+.discrepancy-row{display:grid;grid-template-columns:minmax(220px,2fr) minmax(120px,1fr) minmax(150px,1.2fr) minmax(90px,.6fr);gap:18px;align-items:center;padding:15px 18px;border-top:1px solid #edf0ea}
+.discrepancy-title h4{margin:0 0 5px;color:#35443a;font-size:12px;font-weight:700}
+.discrepancy-title small,.discrepancy-metric small,.discrepancy-gap small{display:block;color:#89948a;font-size:9px;line-height:1.5}
+.discrepancy-badge{display:inline-flex;margin-top:8px;padding:4px 7px;border-radius:20px;font-size:9px;font-weight:700;letter-spacing:.01em}
+.discrepancy-badge.undercovered{background:#fff0e5;color:#a45a28}
+.discrepancy-badge.overcovered{background:#f0eefa;color:#74639c}
+.discrepancy-badge.proportional{background:#edf4ed;color:#58765e}
+.discrepancy-badge.insufficient{background:#f0f1ef;color:#788078}
+.discrepancy-metric b,.discrepancy-gap b{display:block;color:#3e5043;font-size:17px;font-weight:700}
+.discrepancy-metric span{display:block;margin-top:4px;color:#77857a;font-size:9px}
+.discrepancy-gap{text-align:right}
+.discrepancy-gap b{font-size:20px}
+.insufficient-row{background:#fafbf9}
+@media(max-width:850px){.discrepancy-row{grid-template-columns:minmax(0,1fr) minmax(90px,.7fr);gap:12px}.discrepancy-gap{text-align:left}}
+@media(max-width:520px){.discrepancy-row{grid-template-columns:1fr 1fr}.discrepancy-title{grid-column:1/-1}.discrepancy-gap{text-align:left}}
