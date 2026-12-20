@@ -11,6 +11,7 @@ from app.editions import EDITION_TIMEZONE, edition_period, find_existing_edition
 from app.models import Edition, Source, WorkerHeartbeat
 from app.conflicts import auto_discover_conflicts
 from app.conflict_developments import extract_conflict_developments
+from app.media_attention import snapshot_daily_media_attention
 from app.investigation import process_queued_investigations
 from app.institutional_sources import refresh_institutional_sources
 from app.core.config import settings
@@ -171,12 +172,13 @@ def record_worker_heartbeat(
 def run_once() -> dict:
     """Run one worker cycle and persist its result, making failures observable."""
     started = perf_counter()
-    metrics = {"sources_polled": 0, "provisional_conflicts_discovered": 0, "developments_proposed": 0, "editions_generated": 0, "investigations_processed": 0, "institutional_sources_refreshed": 0}
+    metrics = {"sources_polled": 0, "provisional_conflicts_discovered": 0, "developments_proposed": 0, "media_attention_snapshots_refreshed": 0, "editions_generated": 0, "investigations_processed": 0, "institutional_sources_refreshed": 0}
     try:
         metrics["sources_polled"] = poll_due_sources()
         with SessionLocal() as db:
             metrics["provisional_conflicts_discovered"] = auto_discover_conflicts(db)
             metrics["developments_proposed"] = extract_conflict_developments(db)
+            metrics["media_attention_snapshots_refreshed"] = snapshot_daily_media_attention(db)
         metrics["editions_generated"] = generate_scheduled_editions()
         metrics["institutional_sources_refreshed"] = refresh_due_institutional_sources()
         metrics["investigations_processed"] = process_queued_investigations()
