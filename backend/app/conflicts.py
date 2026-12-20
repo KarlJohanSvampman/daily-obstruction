@@ -10,7 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.database import get_db
-from app.models import Conflict, ConflictArticle, Source, SourceArticle
+from app.models import (Conflict, ConflictArticle, ConflictDevelopment, DevelopmentArticle, Source, SourceArticle)
 from app.investigation import enqueue_for_all_editions
 
 router = APIRouter(prefix="/conflicts", tags=["conflicts"])
@@ -37,6 +37,96 @@ class ConflictUpdate(BaseModel):
     title: str | None = Field(default=None, min_length=3, max_length=300)
     description: str | None = Field(default=None, max_length=5000)
     status: str | None = None
+
+
+class DevelopmentCreate(BaseModel):
+    title: str = Field(min_length=3, max_length=500)
+    summary: str = Field(min_length=3, max_length=5000)
+    development_type: str = Field(default="other", pattern="^(event|decision|statement|impact|negotiation|other)$")
+    occurred_at: datetime | None = None
+    article_ids: list[int] = Field(default_factory=list, max_length=100)
+    confidence: float | None = Field(default=None, ge=0, le=1)
+
+
+class DevelopmentUpdate(BaseModel):
+    status: str | None = None
+    title: str | None = Field(default=None, min_length=3, max_length=500)
+    summary: str | None = Field(default=None, min_length=3, max_length=5000)
+
+
+def _development_out(item: ConflictDevelopment) -> dict:
+    links = sorted(item.article_links, key=lambda link: link.article.published_at or datetime.min.replace(tzinfo=timezone.utc))
+    return {
+        "id": item.id, "conflict_id": item.conflict_id, "title": item.title,
+        "summary": item.summary, "development_type": item.development_type,
+        "occurred_at": item.occurred_at, "status": item.status,
+        "confidence": item.confidence, "created_at": item.created_at,
+        "updated_at": item.updated_at,
+        "articles": [{
+            "id": link.article.id, "title": link.article.title,
+            "url": link.article.canonical_url, "published_at": link.article.published_at,
+            "publisher": link.article.source.publisher or link.article.source.name,
+        } for link in links],
+    }
+
+
+@router.get("/{conflict_id}/developments")
+def list_developments(conflict_id: int, db: Session = Depends(get_db)):
+    if db.get(Conflict, conflict_id) is None:
+        raise HTTPException(404, "Conflict not found")
+    items = db.scalars(
+        select(ConflictDevelopment).where(ConflictDevelopment.conflict_id == conflict_id)
+        .options(selectinload(ConflictDevelopment.article_links).selectinload(DevelopmentArticle.article).selectinload(SourceArticle.source))
+        .order_by(ConflictDevelopment.occurred_at.asc().nullslast(), ConflictDevelopment.created_at.asc())
+    ).all()
+    return [_development_out(item) for item in items]
+
+
+@router.post("/{conflict_id}/developments", status_code=status.HTTP_201_CREATED)
+def create_development(conflict_id: int, payload: DevelopmentCreate, db: Session = Depends(get_db)):
+    if db.get(Conflict, conflict_id) is None:
+        raise HTTPException(404, "Conflict not found")
+    article_ids = list(dict.fromkeys(payload.article_ids))
+    articles = db.scalars(
+        select(SourceArticle).join(ConflictArticle, ConflictArticle.article_id == SourceArticle.id)
+        .where(ConflictArticle.conflict_id == conflict_id, SourceArticle.id.in_(article_ids))
+    ).all() if article_ids else []
+    if len(articles) != len(article_ids):
+        raise HTTPException(422, "Every linked article must already belong to this conflict")
+    item = ConflictDevelopment(
+        conflict_id=conflict_id, title=payload.title.strip(), summary=payload.summary.strip(),
+        development_type=payload.development_type, occurred_at=payload.occurred_at,
+        confidence=payload.confidence, status="proposed",
+    )
+    db.add(item)
+    db.flush()
+    for article in articles:
+        db.add(DevelopmentArticle(development_id=item.id, article_id=article.id))
+    db.commit()
+    item = db.scalar(
+        select(ConflictDevelopment).where(ConflictDevelopment.id == item.id)
+        .options(selectinload(ConflictDevelopment.article_links).selectinload(DevelopmentArticle.article).selectinload(SourceArticle.source))
+    )
+    return _development_out(item)
+
+
+@router.patch("/developments/{development_id}")
+def update_development(development_id: int, payload: DevelopmentUpdate, db: Session = Depends(get_db)):
+    item = db.scalar(
+        select(ConflictDevelopment).where(ConflictDevelopment.id == development_id)
+        .options(selectinload(ConflictDevelopment.article_links).selectinload(DevelopmentArticle.article).selectinload(SourceArticle.source))
+    )
+    if item is None:
+        raise HTTPException(404, "Development not found")
+    updates = payload.model_dump(exclude_unset=True)
+    if "status" in updates and updates["status"] not in {"proposed", "confirmed", "rejected"}:
+        raise HTTPException(422, "Status must be proposed, confirmed or rejected")
+    for key, value in updates.items():
+        setattr(item, key, value.strip() if key in {"title", "summary"} and value else value)
+    item.updated_at = datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(item)
+    return _development_out(item)
 
 
 def _tokens(article: dict) -> set[str]:
