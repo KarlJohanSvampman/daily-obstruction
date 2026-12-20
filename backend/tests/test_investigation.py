@@ -93,6 +93,53 @@ def test_analysis_output_references_only_known_article_and_institution_ids(inves
     assert "not a measure" in result["newsworthiness"]["caveat"]
 
 
+def test_verification_references_must_belong_to_the_claim(investigation_client):
+    snapshot = {
+        "articles": [
+            {"id": 7, "title": "Claim source", "url": "https://example.test/a", "publisher": "A"},
+            {"id": 8, "title": "Unrelated article", "url": "https://example.test/b", "publisher": "B"},
+        ],
+        "existing_evidence": [
+            {"id": 12, "source_title": "Claim evidence", "source_url": "https://example.test/data", "publisher": "Office"},
+            {"id": 13, "source_title": "Unrelated evidence", "source_url": "https://example.test/other", "publisher": "Office"},
+        ],
+        "edition": {"institution_sources": []},
+    }
+    result = validate_analysis({
+        "claims": [
+            {
+                "text": "Claim with unrelated verification reference.",
+                "article_ids": [7],
+                "evidence_ids": [12],
+                "verification": {
+                    "status": "supported",
+                    "supporting_article_ids": [8],
+                    "supporting_evidence_ids": [13],
+                },
+            },
+            {
+                "text": "Claim with linked support and contradiction.",
+                "article_ids": [7],
+                "evidence_ids": [12],
+                "verification": {
+                    "status": "mixed",
+                    "supporting_article_ids": [7, {"unexpected": "object"}],
+                    "contradicting_evidence_ids": [12],
+                },
+            },
+        ],
+        "research_tasks": [],
+    }, snapshot)
+
+    unrelated, linked = result["claims"]
+    assert unrelated["verification"]["status"] == "insufficient"
+    assert unrelated["verification"]["supporting_article_ids"] == []
+    assert unrelated["verification"]["supporting_evidence_ids"] == []
+    assert linked["verification"]["status"] == "mixed"
+    assert linked["verification"]["supporting_article_ids"] == [7]
+    assert linked["verification"]["contradicting_evidence_ids"] == [12]
+
+
 def test_process_job_uses_mock_provider_without_network(investigation_client):
     class FakeProvider:
         def analyze(self, snapshot):
