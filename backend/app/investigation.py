@@ -192,9 +192,35 @@ def validate_analysis(result: dict, snapshot: dict) -> dict:
         status_value = raw_verification.get("status")
         if status_value not in {"supported", "contradicted", "mixed", "insufficient"}:
             status_value = "insufficient"
+        # Verification references must be part of this claim's own source set,
+        # not merely somewhere in the broader investigation snapshot.
         def valid_ids(key, allowed):
             values = raw_verification.get(key, [])
-            return list(dict.fromkeys(value for value in values if value in allowed)) if isinstance(values, list) else []
+            if not isinstance(values, list):
+                return []
+            return list(dict.fromkeys(
+                value for value in values
+                if isinstance(value, int) and not isinstance(value, bool) and value in allowed
+            ))
+
+        supporting_article_ids = valid_ids("supporting_article_ids", set(safe_article_ids))
+        contradicting_article_ids = valid_ids("contradicting_article_ids", set(safe_article_ids))
+        supporting_evidence_ids = valid_ids("supporting_evidence_ids", set(safe_evidence_ids))
+        contradicting_evidence_ids = valid_ids("contradicting_evidence_ids", set(safe_evidence_ids))
+        has_support = bool(supporting_article_ids or supporting_evidence_ids)
+        has_contradiction = bool(contradicting_article_ids or contradicting_evidence_ids)
+
+        # A model label cannot imply verification without traceable references.
+        # If both sides are cited, preserve the more informative mixed status.
+        if has_support and has_contradiction:
+            status_value = "mixed"
+        elif status_value == "supported" and not has_support:
+            status_value = "insufficient"
+        elif status_value == "contradicted" and not has_contradiction:
+            status_value = "insufficient"
+        elif status_value == "mixed" and not (has_support and has_contradiction):
+            status_value = "insufficient"
+
         safe_claims.append({
             "text": claim["text"][:4000],
             "article_ids": safe_article_ids,
@@ -203,10 +229,10 @@ def validate_analysis(result: dict, snapshot: dict) -> dict:
             "verification": {
                 "status": status_value,
                 "rationale": str(raw_verification.get("rationale") or "No verification rationale supplied.")[:3000],
-                "supporting_article_ids": valid_ids("supporting_article_ids", article_ids),
-                "contradicting_article_ids": valid_ids("contradicting_article_ids", article_ids),
-                "supporting_evidence_ids": valid_ids("supporting_evidence_ids", evidence_ids),
-                "contradicting_evidence_ids": valid_ids("contradicting_evidence_ids", evidence_ids),
+                "supporting_article_ids": supporting_article_ids,
+                "contradicting_article_ids": contradicting_article_ids,
+                "supporting_evidence_ids": supporting_evidence_ids,
+                "contradicting_evidence_ids": contradicting_evidence_ids,
             },
         })
     safe_tasks = []
