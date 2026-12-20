@@ -1,6 +1,6 @@
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
-from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, JSON
+from sqlalchemy import Boolean, CheckConstraint, Date, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, JSON
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
@@ -317,3 +317,21 @@ class InvestigationJob(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class DailyMediaAttentionSnapshot(Base):
+    __tablename__ = "daily_media_attention_snapshots"
+    __table_args__ = (
+        UniqueConstraint("conflict_id", "snapshot_date", name="uq_daily_media_attention_conflict_day"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    conflict_id: Mapped[int] = mapped_column(ForeignKey("conflicts.id", ondelete="CASCADE"), nullable=False, index=True)
+    snapshot_date: Mapped[date] = mapped_column(Date, nullable=False, index=True)
+    article_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    unique_outlet_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    repeated_article_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    confirmed_development_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    proposed_development_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)

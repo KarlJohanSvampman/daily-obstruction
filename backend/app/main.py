@@ -16,6 +16,7 @@ from app.operations import router as operations_router
 from app.national_editions import router as national_editions_router
 from app.investigation import router as investigation_router
 from app.institutional_sources import router as institutional_sources_router
+from app.media_attention import router as media_attention_router
 from app.core.config import settings
 from app.core.database import engine
 
@@ -41,6 +42,7 @@ app.include_router(operations_router)
 app.include_router(national_editions_router)
 app.include_router(investigation_router)
 app.include_router(institutional_sources_router)
+app.include_router(media_attention_router)
 
 
 @app.get("/health/live", tags=["health"])
