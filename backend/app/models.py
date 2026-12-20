@@ -88,6 +88,39 @@ class ConflictArticle(Base):
     article: Mapped[SourceArticle] = relationship(back_populates="conflict_links")
 
 
+class ConflictDevelopment(Base):
+    """A dated, source-linked change in an ongoing conflict."""
+    __tablename__ = "conflict_developments"
+    __table_args__ = (
+        UniqueConstraint("conflict_id", "title", "occurred_at", name="uq_conflict_development_event"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    conflict_id: Mapped[int] = mapped_column(ForeignKey("conflicts.id", ondelete="CASCADE"), nullable=False, index=True)
+    title: Mapped[str] = mapped_column(String(500), nullable=False)
+    summary: Mapped[str] = mapped_column(Text, nullable=False)
+    development_type: Mapped[str] = mapped_column(String(30), default="other", nullable=False)
+    occurred_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    status: Mapped[str] = mapped_column(String(20), default="proposed", nullable=False)
+    confidence: Mapped[float | None] = mapped_column(nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+    article_links: Mapped[list["DevelopmentArticle"]] = relationship(back_populates="development", cascade="all, delete-orphan")
+
+
+class DevelopmentArticle(Base):
+    __tablename__ = "development_articles"
+    __table_args__ = (
+        UniqueConstraint("development_id", "article_id", name="uq_development_article"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    development_id: Mapped[int] = mapped_column(ForeignKey("conflict_developments.id", ondelete="CASCADE"), nullable=False, index=True)
+    article_id: Mapped[int] = mapped_column(ForeignKey("source_articles.id", ondelete="CASCADE"), nullable=False, index=True)
+    development: Mapped[ConflictDevelopment] = relationship(back_populates="article_links")
+    article: Mapped[SourceArticle] = relationship()
+
+
 class ConflictResearchProfile(Base):
     __tablename__ = "conflict_research_profiles"
 

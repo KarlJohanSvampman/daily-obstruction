@@ -127,6 +127,8 @@ type TrackedConflict = {id:number;title:string;description:string|null;status:'a
 type CoverageRow = {conflict_id:number;title:string;status:string;window_days:number;article_count:number;source_count:number;undated_article_count:number;daily:{date:string;article_count:number}[];sources:{source_id:number;source_name:string;article_count:number}[]};
 type CoverageSummary = {window_days:number;total_article_count:number;total_source_count:number;conflict_count:number;conflicts:CoverageRow[]};
 type CandidateGroup = {lead_title:string;article_count:number;confidence:number;matching_terms:string[];articles:{id:number;title:string;url:string;summary:string|null;published_at:string|null;source_id:number;source_name:string}[]};
+type ConflictDevelopment = {id:number;conflict_id:number;title:string;summary:string;development_type:string;occurred_at:string|null;status:string;confidence:number|null;articles:{id:number;title:string;url:string;published_at:string|null;publisher:string}[]};
+
 function ConflictWorkspace({tab}:{tab:string}) {
   const [conflicts,setConflicts]=useState<TrackedConflict[]>([]);
   const [groups,setGroups]=useState<CandidateGroup[]>([]);
@@ -138,12 +140,38 @@ function ConflictWorkspace({tab}:{tab:string}) {
   const [error,setError]=useState('');
   const [titles,setTitles]=useState<Record<number,string>>({});
   const [descriptions,setDescriptions]=useState<Record<number,string>>({});
+  const [developments,setDevelopments]=useState<Record<number,ConflictDevelopment[]>>({});
+  const [developmentForms,setDevelopmentForms]=useState<Record<number,{title:string;summary:string;development_type:string;occurred_at:string;article_ids:number[]}>>({});
+  const [developmentOpen,setDevelopmentOpen]=useState<Record<number,boolean>>({});
+  const [developmentBusy,setDevelopmentBusy]=useState<number|null>(null);
+
   const load=async()=>{setLoading(true);try{const [cr,gr]=await Promise.all([fetch('/api/conflicts'),fetch('/api/conflicts/candidates')]);if(!cr.ok||!gr.ok)throw new Error('Could not load conflict data');setConflicts(await cr.json());const gd=await gr.json();setGroups(gd.groups||[]);setError('');}catch(e){setError(e instanceof Error?e.message:'Request failed');}finally{setLoading(false);}};
   useEffect(()=>{void load();},[]);
   const loadCoverage=async()=>{setCoverageLoading(true);try{const r=await fetch('/api/conflicts/coverage/summary?days='+coverageDays);if(!r.ok)throw new Error('Could not load coverage data');setCoverage(await r.json());}catch(e){setError(e instanceof Error?e.message:'Coverage request failed');}finally{setCoverageLoading(false);}};
   useEffect(()=>{if(tab==='Attention discrepancy'||tab==='Underreported')void loadCoverage();},[tab,coverageDays]);
   const create=async(group:CandidateGroup,index:number)=>{setBusy(index);try{const r=await fetch('/api/conflicts',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({title:(titles[index]||group.lead_title).trim(),description:descriptions[index]||'',article_ids:group.articles.map(a=>a.id)})});const data=await r.json();if(!r.ok)throw new Error(data.detail||'Could not create conflict');await load();}catch(e){setError(e instanceof Error?e.message:'Create failed');}finally{setBusy(null);}};
   const setStatus=async(id:number,status:string)=>{setBusy(id);try{const r=await fetch('/api/conflicts/'+id,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({status})});if(!r.ok)throw new Error('Could not update conflict');await load();}catch(e){setError(e instanceof Error?e.message:'Update failed');}finally{setBusy(null);}};
+  const loadDevelopments=async(id:number)=>{
+    try{const r=await fetch('/api/conflicts/'+id+'/developments');if(!r.ok)throw new Error('Could not load developments');const data=await r.json();setDevelopments(old=>({...old,[id]:data}));}
+    catch(e){setError(e instanceof Error?e.message:'Could not load developments');}
+  };
+  const saveDevelopment=async(conflict:TrackedConflict)=>{
+    const form=developmentForms[conflict.id];if(!form||!form.title.trim()||!form.summary.trim())return;
+    setDevelopmentBusy(conflict.id);
+    try{
+      const r=await fetch('/api/conflicts/'+conflict.id+'/developments',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...form,occurred_at:form.occurred_at?new Date(form.occurred_at).toISOString():null})});
+      const data=await r.json();if(!r.ok)throw new Error(data.detail||'Could not save development');
+      setDevelopments(old=>({...old,[conflict.id]:[...(old[conflict.id]||[]),data].sort((a,b)=>(a.occurred_at||a.created_at).localeCompare(b.occurred_at||b.created_at))}));
+      setDevelopmentForms(old=>({...old,[conflict.id]:{title:'',summary:'',development_type:'other',occurred_at:'',article_ids:[]}}));
+    }catch(e){setError(e instanceof Error?e.message:'Could not save development');}
+    finally{setDevelopmentBusy(null);}
+  };
+  const setDevelopmentStatus=async(id:number,conflictId:number,status:string)=>{
+    setDevelopmentBusy(id);
+    try{const r=await fetch('/api/conflicts/developments/'+id,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({status})});const data=await r.json();if(!r.ok)throw new Error(data.detail||'Could not update development');setDevelopments(old=>({...old,[conflictId]:(old[conflictId]||[]).map(item=>item.id===id?data:item)}));}
+    catch(e){setError(e instanceof Error?e.message:'Could not update development');}
+    finally{setDevelopmentBusy(null);}
+  };
   const candidatesTab=tab==='Candidate groups';
   const coverageTab=tab==='Attention discrepancy'||tab==='Underreported';
   if(coverageTab){
@@ -182,6 +210,25 @@ function ConflictWorkspace({tab}:{tab:string}) {
       {conflicts.length===0?<div className="panel source-empty"><b>No conflicts tracked yet</b><span>Review Candidate groups to confirm the first shared disputes.</span></div>:conflicts.map(conflict=><div className="panel tracked-conflict" key={conflict.id}>
         <div className="tracked-head"><div><span className="candidate-label">CONFLICT #{conflict.id}</span><h3>{conflict.title}</h3>{conflict.description&&<p>{conflict.description}</p>}</div><select value={conflict.status} disabled={busy===conflict.id} onChange={e=>void setStatus(conflict.id,e.target.value)}><option value="active">Active</option><option value="review">Under review</option><option value="closed">Closed</option></select></div>
         <div className="tracked-stats"><span><b>{conflict.article_count}</b> articles</span><span><b>{conflict.source_count}</b> sources</span><span>Updated {new Date(conflict.updated_at).toLocaleDateString()}</span></div>
+        <div className="development-panel">
+          <div className="development-heading"><div><b>Conflict developments</b><small>Record distinct events, decisions and changes—not every repeated article.</small></div><button className="secondary-action" onClick={()=>{setDevelopmentOpen(old=>({...old,[conflict.id]:!old[conflict.id]}));if(!developments[conflict.id])void loadDevelopments(conflict.id);}}>{developmentOpen[conflict.id]?'Close':'View / add'}</button></div>
+          {developmentOpen[conflict.id]&&<>
+            {(developments[conflict.id]||[]).length===0?<p className="research-empty">No developments recorded yet.</p>:
+              <div className="development-timeline">{developments[conflict.id].map(item=><article className="development-item" key={item.id}>
+                <div className="development-item-head"><div><b>{item.title}</b><small>{item.occurred_at?new Date(item.occurred_at).toLocaleString():'Date not established'} · {item.development_type.replace('_',' ')}</small></div>
+                <select value={item.status} disabled={developmentBusy===item.id} onChange={e=>void setDevelopmentStatus(item.id,conflict.id,e.target.value)}><option value="proposed">Proposed</option><option value="confirmed">Confirmed</option><option value="rejected">Rejected</option></select></div>
+                <p>{item.summary}</p>{item.articles.length>0&&<div className="claim-references">{item.articles.map(article=><a key={article.id} href={article.url} target="_blank" rel="noreferrer">{article.publisher}: {article.title}</a>)}</div>}
+              </article>)}</div>}
+            <div className="development-form">
+              <b>Add a distinct development</b>
+              <label>Headline<input value={developmentForms[conflict.id]?.title||''} onChange={e=>setDevelopmentForms(old=>({...old,[conflict.id]:{title:e.target.value,summary:old[conflict.id]?.summary||'',development_type:old[conflict.id]?.development_type||'other',occurred_at:old[conflict.id]?.occurred_at||'',article_ids:old[conflict.id]?.article_ids||[]}}))} placeholder="What actually changed?"/></label>
+              <label>What happened?<textarea rows={2} value={developmentForms[conflict.id]?.summary||''} onChange={e=>setDevelopmentForms(old=>({...old,[conflict.id]:{title:old[conflict.id]?.title||'',summary:e.target.value,development_type:old[conflict.id]?.development_type||'other',occurred_at:old[conflict.id]?.occurred_at||'',article_ids:old[conflict.id]?.article_ids||[]}}))} placeholder="Briefly describe the event and distinguish it from commentary or repetition."/></label>
+              <div className="development-fields"><label>Type<select value={developmentForms[conflict.id]?.development_type||'other'} onChange={e=>setDevelopmentForms(old=>({...old,[conflict.id]:{title:old[conflict.id]?.title||'',summary:old[conflict.id]?.summary||'',development_type:e.target.value,occurred_at:old[conflict.id]?.occurred_at||'',article_ids:old[conflict.id]?.article_ids||[]}}))}><option value="event">Event</option><option value="decision">Decision</option><option value="statement">Statement</option><option value="impact">Impact</option><option value="negotiation">Negotiation</option><option value="other">Other</option></select></label><label>When did it happen?<input type="datetime-local" value={developmentForms[conflict.id]?.occurred_at||''} onChange={e=>setDevelopmentForms(old=>({...old,[conflict.id]:{title:old[conflict.id]?.title||'',summary:old[conflict.id]?.summary||'',development_type:old[conflict.id]?.development_type||'other',occurred_at:e.target.value,article_ids:old[conflict.id]?.article_ids||[]}}))}/></label></div>
+              <label>Supporting articles <select multiple value={(developmentForms[conflict.id]?.article_ids||[]).map(String)} onChange={e=>setDevelopmentForms(old=>({...old,[conflict.id]:{title:old[conflict.id]?.title||'',summary:old[conflict.id]?.summary||'',development_type:old[conflict.id]?.development_type||'other',occurred_at:old[conflict.id]?.occurred_at||'',article_ids:Array.from(e.target.selectedOptions).map(option=>Number(option.value))}}))}>{conflict.articles.map(article=><option key={article.id} value={article.id}>{article.source_name}: {article.title}</option>)}</select></label>
+              <button className="primary-action" disabled={developmentBusy===conflict.id||!developmentForms[conflict.id]?.title?.trim()||!developmentForms[conflict.id]?.summary?.trim()} onClick={()=>void saveDevelopment(conflict)}>{developmentBusy===conflict.id?'Saving…':'Save development for review'}</button>
+            </div>
+          </>}
+        </div>
         <div className="candidate-articles">{conflict.articles.map(article=><div className="candidate-article" key={article.id}><div><a href={article.url} target="_blank" rel="noreferrer">{article.title}</a><small>{article.source_name} · {article.published_at?new Date(article.published_at).toLocaleDateString():'Date unavailable'}</small></div></div>)}</div>
       </div>)}
     </div>}
