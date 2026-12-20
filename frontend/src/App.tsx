@@ -126,10 +126,13 @@ type ConflictArticleView = {id:number;title:string;url:string;summary:string|nul
 type TrackedConflict = {id:number;title:string;description:string|null;status:'active'|'review'|'closed';created_at:string;updated_at:string;article_count:number;source_count:number;articles:ConflictArticleView[]};
 type CandidateGroup = {lead_title:string;article_count:number;confidence:number;matching_terms:string[];articles:{id:number;title:string;url:string;summary:string|null;published_at:string|null;source_id:number;source_name:string}[]};
 type ConflictDevelopment = {id:number;conflict_id:number;title:string;summary:string;development_type:string;occurred_at:string|null;status:string;confidence:number|null;articles:{id:number;title:string;url:string;published_at:string|null;publisher:string}[]};
+type DiscrepancyItem = {conflict_id:number;title:string;status:string;newsworthiness_score:number|null;assessment_at:string|null;snapshot_days:number;unique_reporting_articles:number;outlet_days:number;window_days:number;newsworthiness_percentile:number|null;attention_percentile:number|null;discrepancy:number|null;triage_signal:'potentially_undercovered'|'potentially_overcovered'|'roughly_proportional'|'insufficient_data'};
+type DiscrepancySummary = {comparison_basis:string;minimum_snapshot_days:number;comparable_conflict_count:number;items:DiscrepancyItem[];caveat:string};
 
 function ConflictWorkspace({tab}:{tab:string}) {
   const [conflicts,setConflicts]=useState<TrackedConflict[]>([]);
   const [groups,setGroups]=useState<CandidateGroup[]>([]);
+  const [discrepancy,setDiscrepancy]=useState<DiscrepancySummary|null>(null);
   const [coverageDays,setCoverageDays]=useState(30);
   const [coverageLoading,setCoverageLoading]=useState(false);
   const [loading,setLoading]=useState(true);
@@ -144,7 +147,7 @@ function ConflictWorkspace({tab}:{tab:string}) {
 
   const load=async()=>{setLoading(true);try{const [cr,gr]=await Promise.all([fetch('/api/conflicts'),fetch('/api/conflicts/candidates')]);if(!cr.ok||!gr.ok)throw new Error('Could not load conflict data');setConflicts(await cr.json());const gd=await gr.json();setGroups(gd.groups||[]);setError('');}catch(e){setError(e instanceof Error?e.message:'Request failed');}finally{setLoading(false);}};
   useEffect(()=>{void load();},[]);
-  const loadCoverage=async()=>{setCoverageLoading(true);try{const r=await fetch('/api/conflicts/coverage/summary?days='+coverageDays);if(!r.ok)throw new Error('Could not load coverage data');setCoverage(await r.json());}catch(e){setError(e instanceof Error?e.message:'Coverage request failed');}finally{setCoverageLoading(false);}};
+  const loadCoverage=async()=>{setCoverageLoading(true);try{const r=await fetch('/api/attention-discrepancy?days='+coverageDays+'&minimum_snapshot_days=7');if(!r.ok)throw new Error('Could not load attention discrepancy data');setDiscrepancy(await r.json());}catch(e){setError(e instanceof Error?e.message:'Attention discrepancy request failed');}finally{setCoverageLoading(false);}};
   useEffect(()=>{if(tab==='Attention discrepancy'||tab==='Underreported')void loadCoverage();},[tab,coverageDays]);
   const create=async(group:CandidateGroup,index:number)=>{setBusy(index);try{const r=await fetch('/api/conflicts',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({title:(titles[index]||group.lead_title).trim(),description:descriptions[index]||'',article_ids:group.articles.map(a=>a.id)})});const data=await r.json();if(!r.ok)throw new Error(data.detail||'Could not create conflict');await load();}catch(e){setError(e instanceof Error?e.message:'Create failed');}finally{setBusy(null);}};
   const setStatus=async(id:number,status:string)=>{setBusy(id);try{const r=await fetch('/api/conflicts/'+id,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({status})});if(!r.ok)throw new Error('Could not update conflict');await load();}catch(e){setError(e instanceof Error?e.message:'Update failed');}finally{setBusy(null);}};
@@ -172,9 +175,33 @@ function ConflictWorkspace({tab}:{tab:string}) {
   const candidatesTab=tab==='Candidate groups';
   const coverageTab=tab==='Attention discrepancy'||tab==='Underreported';
   if(coverageTab){
-    const rows=[...(coverage?.conflicts||[])].sort((a,b)=>tab==='Underreported'?(a.article_count-b.article_count):(b.article_count-a.article_count));
-    const maxDaily=Math.max(1,...rows.flatMap(row=>row.daily.map(day=>day.article_count)));
-    return <section className="content source-page conflict-page">
+    const allRows=discrepancy?.items||[];
+    const undercovered=allRows.filter(row=>row.triage_signal==='potentially_undercovered');
+    const insufficient=allRows.filter(row=>row.triage_signal==='insufficient_data');
+    const rows=tab==='Underreported'?undercovered:allRows;
+    const signalLabel=(signal:DiscrepancyItem['triage_signal'])=>({potentially_undercovered:'Potentially undercovered',potentially_overcovered:'Potentially overcovered',roughly_proportional:'Roughly proportional',insufficient_data:'Insufficient data'}[signal]);
+    const signalClass=(signal:DiscrepancyItem['triage_signal'])=>({potentially_undercovered:'undercovered',potentially_overcovered:'overcovered',roughly_proportional:'proportional',insufficient_data:'insufficient'}[signal]);
+    return <section className="content source-page conflict-page discrepancy-page">
+      <div className="heading"><div><div className="eyebrow">MONITORING <span>•</span> NEWSWORTHINESS VS ATTENTION</div><h1>{tab}</h1><p>{tab==='Attention discrepancy'?'Compare editor-assessed newsworthiness with independent reporting volume across tracked conflicts.':'Review conflicts whose assessed newsworthiness ranks materially above their monitored media attention.'}</p></div><button className="primary-action" onClick={()=>void loadCoverage()}><RefreshCw size={14}/> Refresh comparison</button></div>
+      <div className="coverage-controls">Measurement window <select value={coverageDays} onChange={e=>setCoverageDays(Number(e.target.value))}><option value={7}>Last 7 days</option><option value={30}>Last 30 days</option><option value={90}>Last 90 days</option><option value={365}>Last 365 days</option></select><span>Minimum history: 7 snapshot days · UTC</span></div>
+      {error&&<div className="source-error"><span>{error}</span><button onClick={()=>setError('')}><X size={14}/></button></div>}
+      {coverageLoading&&!discrepancy?<div className="panel source-empty">Comparing editorial assessments with measured attention…</div>:discrepancy&&<>
+        <div className="coverage-summary discrepancy-summary"><div><strong>{discrepancy.comparable_conflict_count}</strong><span>Comparable conflicts</span></div><div><strong>{undercovered.length}</strong><span>Potentially undercovered</span></div><div><strong>{insufficient.length}</strong><span>Insufficient history / assessment</span></div></div>
+        <div className="filter-guidance discrepancy-guidance"><b>How to read this comparison</b><span>{discrepancy.comparison_basis} A positive gap means the conflict ranks higher on assessed newsworthiness than on attention. A negative gap means it ranks higher on attention. This is a prioritisation aid—not a finding of bias or neglect.</span></div>
+        <div className="panel source-table-panel"><div className="panel-head"><div><h3>{tab==='Underreported'?'Potentially undercovered conflicts':'Attention discrepancy by conflict'}</h3><p>Newsworthiness and attention are ranked separately on a 0–100 percentile scale.</p></div></div>
+          {rows.length===0?<div className="source-empty"><b>{tab==='Underreported'?'No comparable undercoverage signals':'No tracked conflicts yet'}</b><span>{tab==='Underreported'?'No conflict currently meets the undercoverage threshold with enough historical data.':'Add tracked conflicts, editor assessments and daily snapshots to populate this comparison.'}</span></div>:rows.map(row=><div className="discrepancy-row" key={row.conflict_id}>
+            <div className="discrepancy-title"><h4>{row.title}</h4><small>#{row.conflict_id} · {row.status} · {row.snapshot_days} snapshot days</small><span className={'discrepancy-badge '+signalClass(row.triage_signal)}>{signalLabel(row.triage_signal)}</span></div>
+            <div className="discrepancy-metric"><b>{row.newsworthiness_score===null?'—':Math.round(row.newsworthiness_score)}</b><small>Newsworthiness score</small><span>{row.newsworthiness_percentile===null?'Not ranked':'P'+Math.round(row.newsworthiness_percentile)}</span></div>
+            <div className="discrepancy-metric"><b>{row.unique_reporting_articles}</b><small>Unique reporting articles</small><span>{row.attention_percentile===null?'Not ranked':'P'+Math.round(row.attention_percentile)} · {row.outlet_days} outlet-days</span></div>
+            <div className="discrepancy-gap"><b>{row.discrepancy===null?'—':(row.discrepancy>0?'+':'')+row.discrepancy}</b><small>Percentile gap</small></div>
+          </div>)}
+        </div>
+        {tab==='Underreported'&&insufficient.length>0&&<div className="panel source-table-panel"><div className="panel-head"><div><h3>Not yet comparable</h3><p>These conflicts need more snapshot history or an editorial assessment; they are not assumed to have low attention.</p></div></div>{insufficient.map(row=><div className="discrepancy-row insufficient-row" key={row.conflict_id}><div className="discrepancy-title"><h4>{row.title}</h4><small>#{row.conflict_id} · {row.snapshot_days} snapshot days</small></div><div className="discrepancy-metric"><b>{row.newsworthiness_score===null?'—':Math.round(row.newsworthiness_score)}</b><small>Newsworthiness score</small></div><div className="discrepancy-metric"><b>{row.unique_reporting_articles}</b><small>Observed unique articles</small></div><span className="discrepancy-badge insufficient">Insufficient data</span></div>)}</div>}
+        <p className="coverage-note">{discrepancy.caveat} Attention counts exclude repeated syndicated copies. Snapshot history only begins when this feature is active; older periods are not backfilled or represented as zero.</p>
+      </>}
+    </section>;
+  }
+  return <section className="content source-page conflict-page">
       <div className="heading"><div><div className="eyebrow">MONITORING <span>•</span> MEDIA ATTENTION</div><h1>{tab}</h1><p>{tab==='Attention discrepancy'?'Compare how much monitored coverage each tracked conflict receives.':'Find conflicts receiving relatively little coverage in the configured feeds.'}</p></div><button className="primary-action" onClick={()=>void loadCoverage()}><RefreshCw size={14}/> Refresh coverage</button></div>
       <div className="coverage-controls">Measurement window <select value={coverageDays} onChange={e=>setCoverageDays(Number(e.target.value))}><option value={7}>Last 7 days</option><option value={30}>Last 30 days</option><option value={90}>Last 90 days</option><option value={365}>Last 365 days</option></select><span>Publication dates · UTC</span></div>
       {coverageLoading&&!coverage?<div className="panel source-empty">Calculating monitored coverage…</div>:coverage&&<>
