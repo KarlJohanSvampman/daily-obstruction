@@ -164,3 +164,24 @@
 .attention-article-list a{display:grid;gap:3px;padding:9px 10px;border:1px solid #edf0ea;border-radius:5px;background:#fff;color:#46584a;text-decoration:none;font-size:10px}
 .attention-article-list a:hover{border-color:#b8c8b7}
 @media(max-width:600px){.attention-publisher-list>div{flex-direction:column;gap:3px}.attention-evidence-stats{gap:10px}}
+
+
+/* Newsworthiness score decomposition and immutable assessment comparisons */
+.assessment-history-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.assessment-change{display:inline-flex;padding:5px 8px;border-radius:20px;font-size:9px;font-weight:700;white-space:nowrap}
+.assessment-change.positive{background:#edf4ed;color:#55785d}
+.assessment-change.negative{background:#fff0e8;color:#a45d37}
+.assessment-change.neutral{background:#f0f1ef;color:#788078}
+.assessment-breakdown{margin-top:10px;padding:9px 11px;border:1px solid #e8ede7;border-radius:5px;background:#fafbf9}
+.assessment-breakdown summary{cursor:pointer;color:#5f7463;font-size:10px;font-weight:700}
+.assessment-component-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;margin-top:10px}
+.assessment-component-list>div{display:grid;grid-template-columns:1fr auto;gap:3px 8px;padding:8px;background:#fff;border:1px solid #edf0ea;border-radius:4px;font-size:9px}
+.assessment-component-list>div span{color:#596a5d}
+.assessment-component-list>div b{color:#3f5344}
+.assessment-component-list>div small{color:#89958b}
+.assessment-component-list>div em{grid-column:1/-1;font-style:normal;font-weight:650}
+.assessment-component-list .positive{color:#55785d}
+.assessment-component-list .negative{color:#a45d37}
+.assessment-component-list .neutral{color:#899187}
+.assessment-confidence-note{margin:9px 0 0;color:#7d897f;font-size:9px;line-height:1.5}
+@media(max-width:520px){.assessment-history-head{align-items:flex-start;flex-direction:column}.assessment-component-list{grid-template-columns:1fr}}

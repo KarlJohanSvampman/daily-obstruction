@@ -65,6 +65,43 @@ def calculate_newsworthiness_score(payload: AssessmentCreate) -> float:
     return round((weighted - 1) * 25, 1)
 
 
+_ASSESSMENT_WEIGHTS = {
+    "impact": 0.25, "scale": 0.20, "severity": 0.15,
+    "duration": 0.10, "proximity": 0.10, "public_interest": 0.20,
+}
+
+
+def build_assessment_history(items: list[NewsworthinessAssessment]) -> list[dict]:
+    """Explain each immutable score and compare it with the prior snapshot."""
+    ordered = sorted(items, key=lambda item: (item.assessed_at, item.id))
+    output = []
+    previous = None
+    for item in ordered:
+        row = _assessment_out(item)
+        row["score_components"] = {
+            key: {
+                "value": getattr(item, key),
+                "weight": weight,
+                "contribution": round((getattr(item, key) - 1) * 25 * weight, 2),
+            }
+            for key, weight in _ASSESSMENT_WEIGHTS.items()
+        }
+        if previous is None:
+            row["change_from_previous"] = None
+        else:
+            row["change_from_previous"] = {
+                "score_delta": round(item.score - previous.score, 1),
+                "confidence_delta": item.evidence_quality - previous.evidence_quality,
+                "component_deltas": {
+                    key: getattr(item, key) - getattr(previous, key)
+                    for key in _ASSESSMENT_WEIGHTS
+                },
+            }
+        output.append(row)
+        previous = item
+    return list(reversed(output))
+
+
 def _require_conflict(db: Session, conflict_id: int) -> Conflict:
     conflict = db.get(Conflict, conflict_id)
     if conflict is None:
@@ -117,7 +154,7 @@ def get_research(conflict_id: int, db: Session = Depends(get_db)):
         "profile": _profile_out(profile, conflict_id),
         "parties": [_party_out(item) for item in parties],
         "evidence": [_evidence_out(item) for item in evidence],
-        "assessments": [_assessment_out(item) for item in assessments],
+        "assessments": build_assessment_history(assessments),
     }
 
 
