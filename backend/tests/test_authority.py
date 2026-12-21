@@ -1,0 +1,158 @@
+from datetime import datetime, timezone
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from app.core.database import Base, get_db
+from app.main import app
+from app.models import Conflict, ConflictArticle, ResearchEvidence, Source, SourceArticle
+
+
+@pytest.fixture
+def authority_client():
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    TestingSession = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+    Base.metadata.create_all(bind=engine)
+
+    def override_get_db():
+        db = TestingSession()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    app.dependency_overrides[get_db] = override_get_db
+    with TestingSession() as db:
+        source = Source(name="Example", feed_url="https://example.test/feed.xml", publisher="Example", language="en")
+        conflict = Conflict(title="Appointment and public authority")
+        other_conflict = Conflict(title="Unrelated conflict")
+        db.add_all([source, conflict, other_conflict])
+        db.flush()
+        article = SourceArticle(
+            source_id=source.id, title="Official appointment process",
+            canonical_url="https://example.test/appointment",
+            published_at=datetime.now(timezone.utc),
+        )
+        other_article = SourceArticle(
+            source_id=source.id, title="Unrelated report",
+            canonical_url="https://example.test/other",
+        )
+        evidence = ResearchEvidence(
+            conflict_id=conflict.id, category="legal",
+            claim="The statute assigns appointment authority to the board.",
+            source_title="Appointment statute", source_url="https://example.test/statute",
+            publisher="Official Gazette",
+        )
+        db.add_all([article, other_article, evidence])
+        db.flush()
+        db.add(ConflictArticle(conflict_id=conflict.id, article_id=article.id))
+        db.add(ConflictArticle(conflict_id=other_conflict.id, article_id=other_article.id))
+        db.commit()
+        ids = (conflict.id, other_conflict.id, article.id, evidence.id)
+    try:
+        with TestClient(app) as client:
+            client.test_ids = ids
+            yield client
+    finally:
+        app.dependency_overrides.clear()
+        Base.metadata.drop_all(bind=engine)
+        engine.dispose()
+
+
+def test_authority_api_records_directed_relationship_and_provenance(authority_client):
+    conflict_id, _, article_id, _ = authority_client.test_ids
+    first = authority_client.post(f"/conflicts/{conflict_id}/actors", json={
+        "name": "Appointment Board", "actor_type": "public_institution",
+        "role": "Makes appointments under the governing statute.",
+    })
+    second = authority_client.post(f"/conflicts/{conflict_id}/actors", json={
+        "name": "Candidate", "actor_type": "person",
+    })
+    assert first.status_code == 201
+    assert second.status_code == 201
+
+    relationship = authority_client.post(f"/conflicts/{conflict_id}/authority-relationships", json={
+        "source_actor_id": first.json()["id"],
+        "target_actor_id": second.json()["id"],
+        "relationship_type": "appoints",
+        "status": "established",
+        "description": "The board formally appoints the candidate.",
+        "legal_basis": "Appointment statute, section 4.",
+        "jurisdiction": "National",
+        "scope": "Appointment to the specified public office.",
+        "limitations": "Subject to statutory eligibility requirements.",
+        "confidence": 0.95,
+        "source_article_id": article_id,
+    })
+    assert relationship.status_code == 201
+    assert relationship.json()["status"] == "established"
+    assert relationship.json()["source_article_id"] == article_id
+
+    authority = authority_client.get(f"/conflicts/{conflict_id}/authority")
+    assert authority.status_code == 200
+    assert len(authority.json()["actors"]) == 2
+    assert authority.json()["relationships"][0]["relationship_type"] == "appoints"
+
+
+def test_authority_api_keeps_unknown_and_not_established_distinct(authority_client):
+    conflict_id, _, _, _ = authority_client.test_ids
+    a = authority_client.post(f"/conflicts/{conflict_id}/actors", json={"name": "President", "actor_type": "person"}).json()
+    b = authority_client.post(f"/conflicts/{conflict_id}/actors", json={"name": "Private Company", "actor_type": "company"}).json()
+    response = authority_client.post(f"/conflicts/{conflict_id}/authority-relationships", json={
+        "source_actor_id": a["id"], "target_actor_id": b["id"],
+        "relationship_type": "no_demonstrated_authority",
+        "status": "not_established",
+        "description": "No formal authority relationship has been established in the reviewed sources.",
+    })
+    assert response.status_code == 201
+    assert response.json()["status"] == "not_established"
+
+    unknown = authority_client.post(f"/conflicts/{conflict_id}/authority-relationships", json={
+        "source_actor_id": a["id"], "target_actor_id": b["id"],
+        "relationship_type": "regulates", "status": "unknown",
+        "description": "The applicable regulatory powers have not yet been researched.",
+    })
+    assert unknown.status_code == 201
+    assert unknown.json()["status"] == "unknown"
+
+
+def test_authority_api_rejects_cross_conflict_actors_and_unlinked_sources(authority_client):
+    conflict_id, other_conflict_id, article_id, _ = authority_client.test_ids
+    actor = authority_client.post(f"/conflicts/{conflict_id}/actors", json={"name": "Local Board"}).json()
+    other_actor = authority_client.post(f"/conflicts/{conflict_id}/actors", json={"name": "Local Candidate"}).json()
+    foreign_actor = authority_client.post(f"/conflicts/{other_conflict_id}/actors", json={"name": "Foreign Board"}).json()
+
+    cross_conflict = authority_client.post(f"/conflicts/{conflict_id}/authority-relationships", json={
+        "source_actor_id": actor["id"], "target_actor_id": foreign_actor["id"],
+        "relationship_type": "appoints", "description": "A relationship across unrelated conflict records.",
+    })
+    assert cross_conflict.status_code == 422
+
+    both_sources = authority_client.post(f"/conflicts/{conflict_id}/authority-relationships", json={
+        "source_actor_id": actor["id"], "target_actor_id": other_actor["id"],
+        "relationship_type": "influences", "description": "Two provenance references should be rejected.",
+        "source_article_id": article_id, "research_evidence_id": authority_client.test_ids[3],
+    })
+    assert both_sources.status_code == 422
+
+    missing_source = authority_client.post(f"/conflicts/{conflict_id}/authority-relationships", json={
+        "source_actor_id": actor["id"], "target_actor_id": other_actor["id"],
+        "relationship_type": "appoints", "description": "The source article is not linked.",
+        "source_article_id": article_id + 100,
+    })
+    assert missing_source.status_code == 422
+
+
+def test_authority_api_scopes_reads_and_deletes_to_conflict(authority_client):
+    conflict_id, other_conflict_id, _, _ = authority_client.test_ids
+    actor = authority_client.post(f"/conflicts/{conflict_id}/actors", json={"name": "Regulator"}).json()
+    foreign_read = authority_client.get(f"/conflicts/{other_conflict_id}/authority")
+    assert foreign_read.status_code == 200
+    assert foreign_read.json()["actors"] == []
+
+    deleted = authority_client.delete(f"/conflicts/{conflict_id}/actors/{actor['id']}")
+    assert deleted.status_code == 204
+    assert authority_client.patch(f"/conflicts/{conflict_id}/actors/{actor['id']}", json={"role": "Changed"}).status_code == 404

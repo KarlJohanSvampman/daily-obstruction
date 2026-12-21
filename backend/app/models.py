@@ -171,6 +171,60 @@ class ResearchEvidence(Base):
     added_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
 
+
+class InstitutionalActor(Base):
+    """A person or institution whose authority, responsibility or agency is relevant to a conflict."""
+    __tablename__ = "institutional_actors"
+    __table_args__ = (
+        UniqueConstraint("conflict_id", "name", name="uq_conflict_institutional_actor_name"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    conflict_id: Mapped[int] = mapped_column(ForeignKey("conflicts.id", ondelete="CASCADE"), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(250), nullable=False)
+    actor_type: Mapped[str] = mapped_column(String(40), default="organisation", nullable=False)
+    role: Mapped[str | None] = mapped_column(Text)
+    description: Mapped[str | None] = mapped_column(Text)
+    jurisdiction: Mapped[str | None] = mapped_column(String(250))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+
+class AuthorityRelationship(Base):
+    """A directed, time-bounded and optionally source-linked relationship between actors."""
+    __tablename__ = "authority_relationships"
+    __table_args__ = (
+        CheckConstraint("source_actor_id != target_actor_id", name="ck_authority_relationship_distinct_actors"),
+        CheckConstraint(
+            "source_article_id IS NULL OR research_evidence_id IS NULL",
+            name="ck_authority_relationship_single_evidence_reference",
+        ),
+        CheckConstraint(
+            "confidence IS NULL OR (confidence >= 0 AND confidence <= 1)",
+            name="ck_authority_relationship_confidence_range",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    conflict_id: Mapped[int] = mapped_column(ForeignKey("conflicts.id", ondelete="CASCADE"), nullable=False, index=True)
+    source_actor_id: Mapped[int] = mapped_column(ForeignKey("institutional_actors.id", ondelete="CASCADE"), nullable=False, index=True)
+    target_actor_id: Mapped[int] = mapped_column(ForeignKey("institutional_actors.id", ondelete="CASCADE"), nullable=False, index=True)
+    relationship_type: Mapped[str] = mapped_column(String(50), nullable=False)
+    status: Mapped[str] = mapped_column(String(30), default="unknown", nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False)
+    legal_basis: Mapped[str | None] = mapped_column(Text)
+    jurisdiction: Mapped[str | None] = mapped_column(String(250))
+    scope: Mapped[str | None] = mapped_column(Text)
+    limitations: Mapped[str | None] = mapped_column(Text)
+    confidence: Mapped[float | None] = mapped_column(nullable=True)
+    valid_from: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    valid_to: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    source_article_id: Mapped[int | None] = mapped_column(ForeignKey("source_articles.id", ondelete="SET NULL"))
+    research_evidence_id: Mapped[int | None] = mapped_column(ForeignKey("research_evidence.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+
 class InstitutionalSourceSync(Base):
     __tablename__ = "institutional_source_syncs"
     __table_args__ = (

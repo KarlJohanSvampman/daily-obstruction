@@ -6,9 +6,127 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
-from app.models import Conflict, ConflictParty, ConflictResearchProfile, NewsworthinessAssessment, ResearchEvidence
+from app.models import (AuthorityRelationship, Conflict, ConflictArticle, ConflictParty, ConflictResearchProfile, InstitutionalActor, NewsworthinessAssessment, ResearchEvidence)
 
 router = APIRouter(prefix="/conflicts", tags=["conflict research"])
+
+
+
+ACTOR_TYPES = {"person", "company", "government_body", "regulator", "court", "public_institution", "political_party", "ngo", "organisation", "other"}
+AUTHORITY_RELATIONSHIP_TYPES = {
+    "regulates", "owns", "appoints", "nominates", "recommends", "funds",
+    "contracts_with", "licenses", "enforces", "legislates_for", "delegates_to",
+    "vetoes", "influences", "accountable_to", "no_demonstrated_authority", "other",
+}
+AUTHORITY_RELATIONSHIP_STATUSES = {"established", "claimed", "disputed", "not_established", "unknown"}
+
+
+class InstitutionalActorCreate(BaseModel):
+    name: str = Field(min_length=2, max_length=250)
+    actor_type: str = Field(default="organisation", max_length=40)
+    role: str | None = Field(default=None, max_length=5000)
+    description: str | None = Field(default=None, max_length=12000)
+    jurisdiction: str | None = Field(default=None, max_length=250)
+
+
+class InstitutionalActorUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=2, max_length=250)
+    actor_type: str | None = Field(default=None, max_length=40)
+    role: str | None = Field(default=None, max_length=5000)
+    description: str | None = Field(default=None, max_length=12000)
+    jurisdiction: str | None = Field(default=None, max_length=250)
+
+
+class AuthorityRelationshipCreate(BaseModel):
+    source_actor_id: int
+    target_actor_id: int
+    relationship_type: str = Field(max_length=50)
+    status: str = "unknown"
+    description: str = Field(min_length=5, max_length=12000)
+    legal_basis: str | None = Field(default=None, max_length=12000)
+    jurisdiction: str | None = Field(default=None, max_length=250)
+    scope: str | None = Field(default=None, max_length=12000)
+    limitations: str | None = Field(default=None, max_length=12000)
+    confidence: float | None = Field(default=None, ge=0, le=1)
+    valid_from: datetime | None = None
+    valid_to: datetime | None = None
+    source_article_id: int | None = None
+    research_evidence_id: int | None = None
+
+
+class AuthorityRelationshipUpdate(BaseModel):
+    source_actor_id: int | None = None
+    target_actor_id: int | None = None
+    relationship_type: str | None = Field(default=None, max_length=50)
+    status: str | None = None
+    description: str | None = Field(default=None, min_length=5, max_length=12000)
+    legal_basis: str | None = Field(default=None, max_length=12000)
+    jurisdiction: str | None = Field(default=None, max_length=250)
+    scope: str | None = Field(default=None, max_length=12000)
+    limitations: str | None = Field(default=None, max_length=12000)
+    confidence: float | None = Field(default=None, ge=0, le=1)
+    valid_from: datetime | None = None
+    valid_to: datetime | None = None
+    source_article_id: int | None = None
+    research_evidence_id: int | None = None
+
+
+def _actor_out(item: InstitutionalActor) -> dict:
+    return {key: getattr(item, key) for key in (
+        "id", "conflict_id", "name", "actor_type", "role", "description",
+        "jurisdiction", "created_at", "updated_at"
+    )}
+
+
+def _authority_relationship_out(item: AuthorityRelationship) -> dict:
+    return {key: getattr(item, key) for key in (
+        "id", "conflict_id", "source_actor_id", "target_actor_id", "relationship_type",
+        "status", "description", "legal_basis", "jurisdiction", "scope", "limitations",
+        "confidence", "valid_from", "valid_to", "source_article_id",
+        "research_evidence_id", "created_at", "updated_at"
+    )}
+
+
+def _validate_authority_relationship(
+    db: Session, conflict_id: int, values: dict, current: AuthorityRelationship | None = None
+) -> dict:
+    merged = {
+        key: getattr(current, key) if current is not None else None
+        for key in ("source_actor_id", "target_actor_id", "relationship_type", "status",
+                    "source_article_id", "research_evidence_id")
+    }
+    merged.update({key: value for key, value in values.items() if key in merged})
+    if merged["source_actor_id"] is None or merged["target_actor_id"] is None:
+        raise HTTPException(422, "Both source_actor_id and target_actor_id are required")
+    if merged["source_actor_id"] == merged["target_actor_id"]:
+        raise HTTPException(422, "An actor cannot have an authority relationship with itself")
+    for actor_id in (merged["source_actor_id"], merged["target_actor_id"]):
+        actor = db.scalar(select(InstitutionalActor).where(
+            InstitutionalActor.id == actor_id, InstitutionalActor.conflict_id == conflict_id
+        ))
+        if actor is None:
+            raise HTTPException(422, "Both actors must belong to this conflict")
+    if merged["relationship_type"] not in AUTHORITY_RELATIONSHIP_TYPES:
+        raise HTTPException(422, "Unknown authority relationship type")
+    if merged["status"] not in AUTHORITY_RELATIONSHIP_STATUSES:
+        raise HTTPException(422, "Unknown authority relationship status")
+    if merged["source_article_id"] is not None and merged["research_evidence_id"] is not None:
+        raise HTTPException(422, "Link either a source article or research evidence, not both")
+    if merged["source_article_id"] is not None:
+        article_link = db.scalar(select(ConflictArticle).where(
+            ConflictArticle.conflict_id == conflict_id,
+            ConflictArticle.article_id == merged["source_article_id"],
+        ))
+        if article_link is None:
+            raise HTTPException(422, "Source article must be linked to this conflict")
+    if merged["research_evidence_id"] is not None:
+        evidence = db.scalar(select(ResearchEvidence).where(
+            ResearchEvidence.id == merged["research_evidence_id"],
+            ResearchEvidence.conflict_id == conflict_id,
+        ))
+        if evidence is None:
+            raise HTTPException(422, "Research evidence must belong to this conflict")
+    return merged
 
 
 class ProfileUpdate(BaseModel):
@@ -239,3 +357,115 @@ def add_assessment(conflict_id: int, payload: AssessmentCreate, db: Session = De
     db.commit()
     db.refresh(item)
     return _assessment_out(item)
+
+
+@router.get("/{conflict_id}/authority")
+def get_authority_map(conflict_id: int, db: Session = Depends(get_db)):
+    """Return the conflict's actors and explicitly qualified authority relationships."""
+    _require_conflict(db, conflict_id)
+    actors = db.scalars(
+        select(InstitutionalActor).where(InstitutionalActor.conflict_id == conflict_id)
+        .order_by(InstitutionalActor.name, InstitutionalActor.id)
+    ).all()
+    relationships = db.scalars(
+        select(AuthorityRelationship).where(AuthorityRelationship.conflict_id == conflict_id)
+        .order_by(AuthorityRelationship.id)
+    ).all()
+    return {
+        "conflict_id": conflict_id,
+        "actors": [_actor_out(item) for item in actors],
+        "relationships": [_authority_relationship_out(item) for item in relationships],
+        "relationship_statuses": sorted(AUTHORITY_RELATIONSHIP_STATUSES),
+    }
+
+
+@router.post("/{conflict_id}/actors", status_code=status.HTTP_201_CREATED)
+def add_institutional_actor(conflict_id: int, payload: InstitutionalActorCreate, db: Session = Depends(get_db)):
+    _require_conflict(db, conflict_id)
+    if payload.actor_type not in ACTOR_TYPES:
+        raise HTTPException(422, "Unknown institutional actor type")
+    item = InstitutionalActor(conflict_id=conflict_id, **payload.model_dump())
+    db.add(item)
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise HTTPException(409, "An actor with this name already exists in this conflict")
+    db.refresh(item)
+    return _actor_out(item)
+
+
+@router.patch("/{conflict_id}/actors/{actor_id}")
+def update_institutional_actor(conflict_id: int, actor_id: int, payload: InstitutionalActorUpdate, db: Session = Depends(get_db)):
+    _require_conflict(db, conflict_id)
+    item = db.scalar(select(InstitutionalActor).where(
+        InstitutionalActor.id == actor_id, InstitutionalActor.conflict_id == conflict_id
+    ))
+    if item is None:
+        raise HTTPException(404, "Institutional actor not found")
+    updates = payload.model_dump(exclude_unset=True)
+    if "actor_type" in updates and updates["actor_type"] not in ACTOR_TYPES:
+        raise HTTPException(422, "Unknown institutional actor type")
+    for key, value in updates.items():
+        if value is not None:
+            setattr(item, key, value)
+    item.updated_at = datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(item)
+    return _actor_out(item)
+
+
+@router.delete("/{conflict_id}/actors/{actor_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_institutional_actor(conflict_id: int, actor_id: int, db: Session = Depends(get_db)):
+    _require_conflict(db, conflict_id)
+    item = db.scalar(select(InstitutionalActor).where(
+        InstitutionalActor.id == actor_id, InstitutionalActor.conflict_id == conflict_id
+    ))
+    if item is None:
+        raise HTTPException(404, "Institutional actor not found")
+    db.delete(item)
+    db.commit()
+
+
+@router.post("/{conflict_id}/authority-relationships", status_code=status.HTTP_201_CREATED)
+def add_authority_relationship(conflict_id: int, payload: AuthorityRelationshipCreate, db: Session = Depends(get_db)):
+    _require_conflict(db, conflict_id)
+    values = payload.model_dump()
+    _validate_authority_relationship(db, conflict_id, values)
+    item = AuthorityRelationship(conflict_id=conflict_id, **values)
+    db.add(item)
+    db.commit()
+    db.refresh(item)
+    return _authority_relationship_out(item)
+
+
+@router.patch("/{conflict_id}/authority-relationships/{relationship_id}")
+def update_authority_relationship(conflict_id: int, relationship_id: int, payload: AuthorityRelationshipUpdate, db: Session = Depends(get_db)):
+    _require_conflict(db, conflict_id)
+    item = db.scalar(select(AuthorityRelationship).where(
+        AuthorityRelationship.id == relationship_id,
+        AuthorityRelationship.conflict_id == conflict_id,
+    ))
+    if item is None:
+        raise HTTPException(404, "Authority relationship not found")
+    updates = payload.model_dump(exclude_unset=True)
+    merged = _validate_authority_relationship(db, conflict_id, updates, current=item)
+    for key, value in updates.items():
+        setattr(item, key, value)
+    item.updated_at = datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(item)
+    return _authority_relationship_out(item)
+
+
+@router.delete("/{conflict_id}/authority-relationships/{relationship_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_authority_relationship(conflict_id: int, relationship_id: int, db: Session = Depends(get_db)):
+    _require_conflict(db, conflict_id)
+    item = db.scalar(select(AuthorityRelationship).where(
+        AuthorityRelationship.id == relationship_id,
+        AuthorityRelationship.conflict_id == conflict_id,
+    ))
+    if item is None:
+        raise HTTPException(404, "Authority relationship not found")
+    db.delete(item)
+    db.commit()

@@ -1,15 +1,20 @@
 # Product and technical plan
 
 ## Purpose
-The Daily Obstruction monitors real-world reporting, filters and classifies coverage, identifies conflicts involving at least two parties with potentially competing interests, researches parties and stakes, and compares evidence-based newsworthiness assessments with measured media attention.
+The Daily Obstruction investigates the underlying reality and public significance of stories receiving media attention. It identifies what happened, who actually has authority and responsibility, who can influence outcomes, what constraints apply, what consequences are possible, and what relevant context existing coverage leaves out. It compares independently researched newsworthiness with measured media attention.
 
-Its purpose is to examine proportionality, context, neglected information and the opportunity cost of public attention—not to deny or fabricate events.
+Its primary editorial purpose is to help readers understand what they need to know before deciding whether a story deserves public attention—not primarily to fact-check the reporting cycle. It examines proportionality, institutional power, agency, jurisdiction, consequences, neglected information and the opportunity cost of public attention. It does not deny, fabricate or manufacture significance.
 
 ## Editorial safeguards
 - Clearly identify the publication as AI-assisted editorial analysis.
 - Preserve and link original reporting; do not present rewritten headlines as original headlines.
-- Attribute claims to the party making them and distinguish claims from independently verified facts.
-- Attach citations to factual claims, especially statistics and historical statements.
+- Attribute claims to the party making them and distinguish claims from independently established facts.
+- Investigate formal authority, delegated responsibility, jurisdiction and practical agency separately from informal influence, personal relationships, recommendations and public statements.
+- Establish who can make, block, enforce, fund or change a decision, under which legal or contractual basis, and within what limits.
+- Treat a claimed or apparent relationship as unestablished until its scope and basis are supported; distinguish not established from disproven and from unknown.
+- Investigate the actual decision or development and its practical consequences instead of assuming that a prominent person's involvement constitutes official action.
+- Prefer primary sources for institutional powers and procedures, including legislation, regulations, mandates, contracts, procurement records, official appointment procedures and court or regulatory decisions.
+- Attach citations to factual claims, especially statistics, legal powers and historical statements.
 - Do not infer low importance from absent data. Record confidence and evidence gaps.
 - Distinguish article volume, unique outlets, repeated syndication, and genuinely new developments.
 - Treat newsworthiness scores as transparent editorial judgements, not objective facts.
@@ -41,6 +46,22 @@ Media attention is measured from configured feeds: total relevant articles, uniq
 
 An attention discrepancy may be calculated for triage only after normalising both measures to a comparable scale. It is an editorial signal, not proof of media bias or irrelevance.
 
+## Authority, responsibility and agency
+Every substantive investigation should establish, where relevant:
+- **Authority:** who has formal legal, regulatory, contractual or delegated power to act.
+- **Responsibility:** who is formally accountable for the decision, service, situation or outcome.
+- **Agency:** who can practically initiate, change, prevent, approve, fund, enforce or veto an outcome.
+- **Jurisdiction:** which laws, institutions, territories and populations fall within the relevant powers.
+- **Constraints:** the legal, procedural, financial, contractual and practical limits on each actor.
+- **Consequences:** what the identified action can realistically change and who is affected.
+
+Do not conflate ownership with regulation, regulation with operational control, recommendation with appointment, public statements with decisions, political influence with legal authority, or association with responsibility. Informal influence can matter, but its mechanism and consequences must be demonstrated. A government may have no direct control over a private company while still possessing specific regulatory, legislative, procurement, export-control or funding powers; investigate the actual levers rather than assuming either control or independence.
+
+Record relationships as directed, time-bounded and evidence-linked where possible. A relationship may be established, claimed, disputed, not established or unknown. A finding that authority has not been established is not proof that no authority exists. Missing evidence must remain an explicit research gap, not be converted into a negative finding. Do not infer low newsworthiness from an incomplete investigation.
+
+## Editorial relevance test
+Before treating a reported dispute as a consequential development, establish whether an identifiable action, decision, change or credible impending event occurred; who performed it; whether that actor had the authority or practical ability to do so; and what changed as a result. If the apparent premise depends on a relationship or power that is not established, investigate that premise and explain the uncertainty. The system may conclude that the apparent conflict has no demonstrated consequential mechanism, but only with a transparent basis and confidence level.
+
 ## Editorial compensation
 Lower estimated newsworthiness should increase effort to find relevant, independently useful contextual information about the affected society, sector or policy area. It must not manufacture a connection or disguise unrelated filler as context. High-impact conflicts still need appropriate background and explanation.
 
@@ -68,3 +89,45 @@ Lower estimated newsworthiness should increase effort to find relevant, independ
 10. M10 Daily and weekly editions
 11. M11 Public newspaper
 12. M12 Evaluation, calibration and operational hardening
+
+
+## Editorial intelligence revision (M36 onward)
+
+The editorial workflow is an independent investigation of the underlying story, not a reporting fact-checker with an article-writing add-on. Claim verification remains a supporting tool for evaluating evidence, but the primary work is to discover missing context that materially changes how readers understand the event and its public relevance.
+
+### Required investigation questions
+1. What happened or changed, as distinct from what headlines and parties say happened?
+2. Who has formal authority, responsibility or jurisdiction?
+3. Who has practical agency to make, block, enforce, fund or alter the outcome?
+4. What is the legal, contractual, procedural or institutional basis for each claimed relationship?
+5. What are the limits on that power, and what can the actor not do?
+6. Which relevant facts, parties, interests, incentives, constraints, history and consequences are absent from coverage?
+7. What can realistically happen next, and what evidence supports that possibility?
+8. What would a reasonably informed reader need to know before judging whether this merits public attention?
+
+### Epistemic and editorial safeguards
+- Model authority relationships as directed relationships between identifiable actors, not vague associations.
+- Preserve the distinction between formal authority, responsibility, practical agency and informal influence.
+- Record relationship status explicitly: established, claimed, disputed, not established or unknown.
+- A missing source or unsuccessful search is not proof of absence. "Not established" requires a documented search or evidence basis; otherwise use "unknown".
+- Primary sources should be preferred for legal powers, mandates, jurisdiction and official procedures. Secondary sources may identify leads and explain context but should not silently substitute for the underlying authority.
+- Every relationship should carry its scope, jurisdiction, limitations, validity period and source provenance where available.
+- Do not assume a government controls a private company, or that it has no relevant powers. Test concrete mechanisms such as regulation, legislation, export controls, procurement, licensing, ownership, contracts and subsidies.
+- A recommendation, endorsement, public statement or personal intervention is not automatically an official decision. Establish whether it was requested, required, within the actor's responsibilities, binding, acted upon or consequential.
+- The system must be able to report that no consequential mechanism has been demonstrated, while keeping uncertainty and research completeness visible.
+- Authority findings inform newsworthiness; they do not mechanically determine it. A legally informal action may still have real consequences, and a formal power may be irrelevant to the event under examination.
+- Newsworthiness, information quality and media attention remain separate assessments.
+
+### M36–M44 implementation sequence
+- **M36 — Authority, Responsibility & Agency data model:** persist conflict-scoped institutional actors and directed, evidence-linked authority relationships, including scope, legal basis, jurisdiction, limitations, confidence, validity and epistemic status. Expose safe CRUD APIs. This milestone establishes structured records; it does not yet claim the AI has automatically researched or verified them.
+- **M37 — AI institutional authority investigation:** require the investigation model to identify actors, claimed powers, decision owners, responsibilities, agency, jurisdiction, constraints and material unknowns. Validate all returned references against the investigation snapshot.
+- **M38 — Targeted institutional research:** generate and execute research tasks for primary legal and procedural sources, including mandates, statutes, regulations, appointment procedures, contracts, procurement, licensing and regulatory decisions. Record unsuccessful searches and coverage limits.
+- **M39 — Actual Agency & Consequence assessment:** structure whether an actual action or decision occurred, who acted, the basis and scope of their authority, what changed, practical consequences and remaining uncertainty.
+- **M40 — Newsworthiness integration:** incorporate the authority and consequence findings into the existing assessment rationale and history without conflating them with information quality or media attention. Version the methodology and preserve old assessment snapshots.
+- **M41 — Missing Context & Editorial Relevance article generation:** generate substantive articles that explain the reported narrative, underlying event, who has power, what coverage omits, actual consequences, public relevance and unresolved questions. Do not pad articles with unrelated background.
+- **M42 — Editorial authority workspace:** let editors inspect actors, directed relationships, primary-source evidence, jurisdiction, scope, limitations, confidence and open questions alongside the draft.
+- **M43 — Evaluation and regression suite:** test formal decisions versus voluntary recommendations; private-company independence versus specific government levers; regulation versus ownership; influence versus authority; announced intentions versus completed action; and insufficient research versus a supported finding of no demonstrated authority.
+- **M44 — Historical reassessment:** support new methodology assessments alongside immutable historical assessments, with explicit versioning and comparison rather than silently rewriting past conclusions.
+
+### M36 scope boundary
+M36 adds the persistent domain model, migration, conflict-scoped API and tests. It does not yet alter AI prompts, automatically infer legal relationships, change the newsworthiness formula, regenerate existing articles or add frontend editing. Those are later milestones and must build on the structured, source-traceable foundation introduced here.
