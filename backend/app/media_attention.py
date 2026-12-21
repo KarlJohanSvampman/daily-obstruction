@@ -114,6 +114,31 @@ def _snapshot_out(item: DailyMediaAttentionSnapshot) -> dict:
     }
 
 
+def build_publisher_breakdown(articles: list) -> list[dict]:
+    """Summarise observed publishers while separating syndicated copies."""
+    grouped: dict[str, dict] = {}
+    seen_hashes: set[str] = set()
+    for article in articles:
+        source = getattr(article, "source", None)
+        publisher = ((getattr(source, "publisher", None) or getattr(source, "name", None) or "Unknown publisher").strip())
+        key = publisher.casefold()
+        row = grouped.setdefault(key, {
+            "publisher": publisher, "article_count": 0,
+            "unique_reporting_articles": 0, "repeated_article_count": 0,
+        })
+        row["article_count"] += 1
+        content_hash = getattr(article, "content_hash", None)
+        if content_hash and len(content_hash) == 64:
+            if content_hash in seen_hashes:
+                row["repeated_article_count"] += 1
+            else:
+                seen_hashes.add(content_hash)
+                row["unique_reporting_articles"] += 1
+        else:
+            row["unique_reporting_articles"] += 1
+    return sorted(grouped.values(), key=lambda row: (-row["unique_reporting_articles"], row["publisher"].casefold()))
+
+
 def _percentile_ranks(values: dict[int, float]) -> dict[int, float]:
     """Average-rank percentiles; tied values receive the same percentile."""
     if not values:
@@ -291,9 +316,89 @@ def attention_discrepancy(
             "unique_reporting_articles": sum(
                 max(0, item.article_count - item.repeated_article_count) for item in history
             ),
-            "unique_outlets": len({
-                (item.snapshot_date, item.unique_outlet_count) for item in history
-            }),
+            # Sum of daily outlet counts is outlet-days, not distinct outlets.
+            "outlet_days": sum(item.unique_outlet_count for item in history),
             "window_days": days,
         })
     return build_attention_discrepancy(records, minimum_snapshot_days)
+
+
+
+@router.get("/conflicts/{conflict_id}/attention-detail")
+def conflict_attention_detail(
+    conflict_id: int,
+    days: int = Query(default=30, ge=7, le=365),
+    db: Session = Depends(get_db),
+):
+    """Expose the article and publisher evidence behind a conflict's attention totals."""
+    conflict = db.scalar(
+        select(Conflict).where(Conflict.id == conflict_id).options(
+            selectinload(Conflict.article_links)
+            .selectinload(ConflictArticle.article)
+            .selectinload(SourceArticle.source)
+        )
+    )
+    if conflict is None:
+        raise HTTPException(404, "Conflict not found")
+
+    today = datetime.now(timezone.utc).date()
+    start = today - timedelta(days=days - 1)
+    articles = []
+    for link in conflict.article_links:
+        article = link.article
+        published = _as_utc(article.published_at)
+        if published is None or published.date() < start or published.date() > today:
+            continue
+        source = article.source
+        articles.append({
+            "id": article.id,
+            "title": article.title,
+            "url": article.canonical_url,
+            "published_at": published.isoformat(),
+            "publisher": (source.publisher or source.name) if source else "Unknown publisher",
+            "source_name": source.name if source else "Unknown source",
+            "content_hash": article.content_hash,
+        })
+    articles.sort(key=lambda item: (item["published_at"], item["id"]), reverse=True)
+
+    snapshots = db.scalars(
+        select(DailyMediaAttentionSnapshot).where(
+            DailyMediaAttentionSnapshot.conflict_id == conflict_id,
+            DailyMediaAttentionSnapshot.snapshot_date >= start,
+            DailyMediaAttentionSnapshot.snapshot_date <= today,
+        ).order_by(DailyMediaAttentionSnapshot.snapshot_date.asc())
+    ).all()
+    history = [_snapshot_out(item) for item in snapshots]
+    known_days = {item.snapshot_date for item in snapshots}
+    missing_days = [
+        (start + timedelta(days=offset)).isoformat()
+        for offset in range(days)
+        if start + timedelta(days=offset) not in known_days
+    ]
+    publisher_rows = build_publisher_breakdown([
+        link.article for link in conflict.article_links
+        if _as_utc(link.article.published_at) is not None
+        and start <= _as_utc(link.article.published_at).date() <= today
+    ])
+    return {
+        "conflict_id": conflict.id,
+        "title": conflict.title,
+        "window_days": days,
+        "period_start": start.isoformat(),
+        "period_end": today.isoformat(),
+        "article_count": len(articles),
+        "unique_reporting_articles": sum(row["unique_reporting_articles"] for row in publisher_rows),
+        "repeated_article_count": sum(row["repeated_article_count"] for row in publisher_rows),
+        "outlet_days": sum(item.unique_outlet_count for item in snapshots),
+        "publishers": publisher_rows,
+        "articles": articles[:100],
+        "articles_truncated": len(articles) > 100,
+        "snapshot_history": history,
+        "missing_snapshot_days": missing_days,
+        "caveat": (
+            "This is observed reporting from configured feeds, not a census of all media. "
+            "Publisher names are taken from feed metadata. Identical content hashes are "
+            "treated as repeated copies where available; articles without hashes cannot "
+            "be checked for syndication. Missing snapshot days are unknown, not zero."
+        ),
+    }

@@ -30,3 +30,19 @@ def test_insufficient_snapshot_history_is_not_treated_as_zero_attention():
     by_id = {item["conflict_id"]: item for item in result["items"]}
     assert by_id[1]["triage_signal"] == "insufficient_data"
     assert by_id[2]["triage_signal"] == "roughly_proportional"
+
+
+def test_publisher_breakdown_separates_repeated_hashes_and_unknown_hashes():
+    from types import SimpleNamespace
+    from app.media_attention import build_publisher_breakdown
+
+    articles = [
+        SimpleNamespace(source=SimpleNamespace(name="Wire A", publisher="Wire A"), content_hash="a" * 64),
+        SimpleNamespace(source=SimpleNamespace(name="Paper B", publisher="Paper B"), content_hash="a" * 64),
+        SimpleNamespace(source=SimpleNamespace(name="Paper B", publisher="Paper B"), content_hash=None),
+    ]
+    rows = build_publisher_breakdown(articles)
+    by_name = {row["publisher"]: row for row in rows}
+    assert by_name["Wire A"]["unique_reporting_articles"] == 1
+    assert by_name["Paper B"]["unique_reporting_articles"] == 1
+    assert by_name["Paper B"]["repeated_article_count"] == 1
