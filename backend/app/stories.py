@@ -71,6 +71,47 @@ MINIMUM_BODY_CHARACTERS = 100
 def _publication_readiness(db: Session, story: Story) -> dict:
     sources = db.scalars(select(StorySource).where(StorySource.story_id == story.id)).all()
     body_characters = len("".join((story.body_markdown or "").split()))
+
+    # Build an evidence profile from the preserved source references. This is
+    # diagnostic, not a proxy for truth: publisher count alone cannot establish
+    # independence, and source roles are editorial annotations.
+    publishers = {
+        (item.publisher or "").strip().casefold()
+        for item in sources if (item.publisher or "").strip()
+    }
+    usage_counts = {
+        usage: sum(1 for item in sources if item.usage_type == usage)
+        for usage in ("supports", "attributes", "context", "challenges")
+    }
+    evidence_profile = {
+        "source_count": len(sources),
+        "unique_publishers": len(publishers),
+        "article_sources": sum(1 for item in sources if item.source_article_id is not None),
+        "research_sources": sum(1 for item in sources if item.research_evidence_id is not None),
+        "usage_counts": usage_counts,
+    }
+    quality_warnings = []
+    if len(sources) < 2:
+        quality_warnings.append({
+            "key": "limited_source_base",
+            "message": "The story has fewer than two source references. Seek corroboration where practical; one source may still be appropriate for a clearly attributed account.",
+        })
+    if len(publishers) < 2:
+        quality_warnings.append({
+            "key": "limited_publisher_diversity",
+            "message": "Fewer than two distinct publishers are represented. Multiple links from one publisher do not establish independent corroboration.",
+        })
+    if not usage_counts["challenges"]:
+        quality_warnings.append({
+            "key": "no_challenging_evidence",
+            "message": "No source is marked as challenging the current account. Check for credible counter-evidence and material uncertainty; absence of a challenge is not proof none exists.",
+        })
+    if not usage_counts["attributes"]:
+        quality_warnings.append({
+            "key": "no_attributed_claims",
+            "message": "No source is explicitly marked as attributing a claim to a person or institution. Make clear who is making disputed or unverified claims.",
+        })
+
     checks = [
         {
             "key": "headline",
@@ -103,6 +144,8 @@ def _publication_readiness(db: Session, story: Story) -> dict:
         "ready": all(item["passed"] for item in checks),
         "body_characters": body_characters,
         "source_count": len(sources),
+        "evidence_profile": evidence_profile,
+        "quality_warnings": quality_warnings,
         "checks": checks,
         "blocking_issues": [item["detail"] for item in checks if not item["passed"]],
     }
