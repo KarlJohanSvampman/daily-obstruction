@@ -264,7 +264,7 @@ def test_investigation_executes_named_research_tasks_before_saving_result(invest
                 "claims": [], "omissions": [], "perspectives": [],
                 "research_tasks": [{
                     "question": "What do the official figures show?",
-                    "institution_names": ["Statistics Office"],
+                    "institution_names": ["Statistics Sweden"],
                     "why_it_matters": "The article claims a change in public spending.",
                 }],
                 "uncertainties": ["Official figures have not yet been retrieved."],
