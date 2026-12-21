@@ -34,7 +34,7 @@ def test_assessment_breakdown_contributions_sum_to_score_and_confidence_is_separ
 
     item = SimpleNamespace(
         id=1, conflict_id=9, impact=5, scale=3, severity=2, duration=4,
-        proximity=1, public_interest=5, evidence_quality=2, score=61.25,
+        proximity=1, public_interest=5, evidence_quality=2, score=66.25,
         rationale="A transparent rationale.", assessed_at=datetime(2026, 12, 20, tzinfo=timezone.utc),
     )
     result = build_assessment_history([item])[0]
@@ -51,12 +51,12 @@ def test_assessment_history_compares_each_snapshot_with_the_previous_one():
 
     older = SimpleNamespace(
         id=1, conflict_id=9, impact=2, scale=3, severity=3, duration=3,
-        proximity=3, public_interest=3, evidence_quality=2, score=31.25,
+        proximity=3, public_interest=3, evidence_quality=2, score=43.75,
         rationale="Earlier assessment.", assessed_at=datetime(2026, 12, 19, tzinfo=timezone.utc),
     )
     newer = SimpleNamespace(
         id=2, conflict_id=9, impact=4, scale=3, severity=3, duration=3,
-        proximity=3, public_interest=3, evidence_quality=4, score=43.75,
+        proximity=3, public_interest=3, evidence_quality=4, score=56.25,
         rationale="Updated assessment.", assessed_at=datetime(2026, 12, 20, tzinfo=timezone.utc),
     )
     result = build_assessment_history([newer, older])
