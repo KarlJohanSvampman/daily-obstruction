@@ -278,3 +278,92 @@ def test_investigation_executes_named_research_tasks_before_saving_result(invest
         assert job.status == "completed"
         assert calls == [(conflict_id, profile_id, {"institution_names": ["Statistics Sweden"]})]
         assert job.result["research_enrichment"]["retrieved"] == 1
+
+
+def test_new_investigation_updates_existing_untouched_ai_draft(investigation_client):
+    from app.models import Story, StoryRevision, StorySource
+    conflict_id, profile_id = investigation_client.test_ids
+    first = investigation_client.post(f"/conflicts/{conflict_id}/investigations?profile_id={profile_id}").json()
+
+    def provider(headline, body):
+        class DraftProvider:
+            def analyze(self, snapshot):
+                return validate_analysis({
+                    "summary": "Updated assessment.",
+                    "claims": [], "omissions": [], "perspectives": [],
+                    "research_tasks": [], "uncertainties": [],
+                    "newsworthiness": {"score": 70, "rationale": "Public consequences."},
+                    "article_draft": {
+                        "headline": headline, "dek": "Updated dek.",
+                        "editorial_angle": "Updated angle.", "body_markdown": body,
+                        "source_article_ids": [snapshot["articles"][0]["id"]],
+                        "research_evidence_ids": [],
+                    },
+                }, snapshot)
+        return DraftProvider()
+
+    with investigation_client.test_session() as db:
+        first_job = db.get(InvestigationJob, first["id"])
+        process_one_job(db, provider("Initial river assessment", "Initial sourced body. " * 12), first_job)
+        story_id = db.query(Story).one().id
+        second_job = InvestigationJob(
+            conflict_id=conflict_id, profile_id=profile_id,
+            request_hash="second-evidence-pass", status="queued",
+            input_snapshot=first_job.input_snapshot,
+        )
+        db.add(second_job)
+        db.commit()
+        process_one_job(db, provider("Revised river assessment", "Revised sourced body with new context. " * 12), second_job)
+        db.refresh(second_job)
+        story = db.get(Story, story_id)
+        revisions = db.query(StoryRevision).filter_by(story_id=story_id).order_by(StoryRevision.revision_number).all()
+        assert second_job.result["generated_article"]["action"] == "updated"
+        assert second_job.result["generated_article"]["revision_number"] == 2
+        assert story.headline == "Revised river assessment"
+        assert len(db.query(Story).filter_by(conflict_id=conflict_id).all()) == 1
+        assert len(revisions) == 2
+        assert "evidence update" in revisions[-1].change_note
+        assert len(db.query(StorySource).filter_by(story_id=story_id).all()) == 1
+
+
+def test_new_investigation_does_not_overwrite_human_edited_ai_draft(investigation_client):
+    from app.models import Story, StoryRevision
+    from app.investigation import _record_revision
+    conflict_id, profile_id = investigation_client.test_ids
+    first = investigation_client.post(f"/conflicts/{conflict_id}/investigations?profile_id={profile_id}").json()
+
+    class DraftProvider:
+        def analyze(self, snapshot):
+            return validate_analysis({
+                "summary": "Initial analysis.",
+                "claims": [], "omissions": [], "perspectives": [],
+                "research_tasks": [], "uncertainties": [],
+                "newsworthiness": {"score": 60, "rationale": "Public interest."},
+                "article_draft": {
+                    "headline": "Initial river assessment", "dek": "Initial dek.",
+                    "editorial_angle": "Initial angle.", "body_markdown": "Initial sourced body. " * 12,
+                    "source_article_ids": [snapshot["articles"][0]["id"]],
+                    "research_evidence_ids": [],
+                },
+            }, snapshot)
+
+    with investigation_client.test_session() as db:
+        first_job = db.get(InvestigationJob, first["id"])
+        process_one_job(db, DraftProvider(), first_job)
+        story = db.query(Story).one()
+        story.headline = "Human-edited headline"
+        _record_revision(db, story, "Editor", "Human editorial changes")
+        second_job = InvestigationJob(
+            conflict_id=conflict_id, profile_id=profile_id,
+            request_hash="human-edit-protection-pass", status="queued",
+            input_snapshot=first_job.input_snapshot,
+        )
+        db.add(second_job)
+        db.commit()
+        process_one_job(db, DraftProvider(), second_job)
+        db.refresh(second_job)
+        db.refresh(story)
+        assert story.headline == "Human-edited headline"
+        assert second_job.result["generated_article"]["action"] == "not_updated"
+        assert "editorial changes" in second_job.result["generated_article"]["reason"]
+        assert db.query(StoryRevision).filter_by(story_id=story.id).count() == 2

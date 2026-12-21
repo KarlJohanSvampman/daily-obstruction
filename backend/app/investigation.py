@@ -418,10 +418,11 @@ def enqueue_for_all_editions(db: Session, conflict_id: int) -> list[Investigatio
 
 
 def _create_generated_story(db: Session, job: InvestigationJob, result: dict) -> dict | None:
-    """Persist the investigation's sourced AI article as an editable draft."""
+    """Create or safely refresh the conflict's AI draft without overwriting editorial work."""
     draft = result.get("article_draft")
     if not isinstance(draft, dict) or not draft.get("has_traceable_sources"):
         return None
+
     article_map = {item["id"]: item for item in job.input_snapshot.get("articles", [])}
     evidence_map = {item["id"]: item for item in job.input_snapshot.get("existing_evidence", []) if item.get("id") is not None}
     source_refs = []
@@ -446,26 +447,68 @@ def _create_generated_story(db: Session, job: InvestigationJob, result: dict) ->
             })
     if not source_refs:
         return None
-    story = Story(
-        conflict_id=job.conflict_id, headline=draft["headline"],
-        dek=draft.get("dek") or None, editorial_angle=draft.get("editorial_angle") or None,
-        body_markdown=draft["body_markdown"], status="draft",
-        author_name="AI Editorial Engine",
+
+    content = {
+        "headline": draft["headline"],
+        "dek": draft.get("dek") or None,
+        "editorial_angle": draft.get("editorial_angle") or None,
+        "body_markdown": draft["body_markdown"],
+        "author_name": "AI Editorial Engine",
+    }
+    story = db.scalar(
+        select(Story).where(
+            Story.conflict_id == job.conflict_id,
+            Story.author_name == "AI Editorial Engine",
+        ).order_by(Story.updated_at.desc(), Story.id.desc()).limit(1)
     )
-    db.add(story)
-    db.flush()
-    stored_sources = []
+    action = "created"
+    if story is not None:
+        if story.status != "draft":
+            return {
+                "story_id": story.id, "headline": story.headline, "status": story.status,
+                "action": "not_updated", "reason": "The existing AI article has entered editorial review or publication and was left untouched.",
+                "editorial_review_required": True,
+            }
+        latest_revision = db.scalar(
+            select(StoryRevision).where(StoryRevision.story_id == story.id)
+            .order_by(StoryRevision.revision_number.desc()).limit(1)
+        )
+        current_content = {key: getattr(story, key) for key in content}
+        revision_content = (latest_revision.snapshot or {}).get("content", {}) if latest_revision else {}
+        if (
+            latest_revision is None
+            or latest_revision.changed_by != "AI Editorial Engine"
+            or any(revision_content.get(key) != current_content[key] for key in content)
+        ):
+            return {
+                "story_id": story.id, "headline": story.headline, "status": story.status,
+                "action": "not_updated", "reason": "The existing AI draft contains editorial changes; it was preserved for human review.",
+                "editorial_review_required": True,
+            }
+        action = "updated"
+        for key, value in content.items():
+            setattr(story, key, value)
+        for previous_source in db.scalars(
+            select(StorySource).where(StorySource.story_id == story.id)
+        ).all():
+            db.delete(previous_source)
+    else:
+        story = Story(conflict_id=job.conflict_id, **content, status="draft")
+        db.add(story)
+        db.flush()
+
     for reference in source_refs:
-        source = StorySource(story_id=story.id, **reference)
-        db.add(source)
-        stored_sources.append(source)
+        db.add(StorySource(story_id=story.id, **reference))
     db.flush()
+    latest_number = db.scalar(
+        select(StoryRevision.revision_number).where(StoryRevision.story_id == story.id)
+        .order_by(StoryRevision.revision_number.desc()).limit(1)
+    ) or 0
+    source_rows = db.scalars(
+        select(StorySource).where(StorySource.story_id == story.id).order_by(StorySource.id)
+    ).all()
     snapshot = {
-        "content": {
-            "headline": story.headline, "dek": story.dek,
-            "editorial_angle": story.editorial_angle,
-            "body_markdown": story.body_markdown, "author_name": story.author_name,
-        },
+        "content": content,
         "status": story.status,
         "source_references": [{
             "id": item.id, "source_article_id": item.source_article_id,
@@ -473,18 +516,23 @@ def _create_generated_story(db: Session, job: InvestigationJob, result: dict) ->
             "source_label": item.source_label, "source_url": item.source_url,
             "publisher": item.publisher, "usage_type": item.usage_type,
             "note": item.note, "added_at": item.added_at.isoformat() if item.added_at else None,
-        } for item in stored_sources],
+        } for item in source_rows],
     }
+    revision_number = latest_number + 1
     db.add(StoryRevision(
-        story_id=story.id, revision_number=1, snapshot=snapshot,
+        story_id=story.id, revision_number=revision_number, snapshot=snapshot,
         changed_by="AI Editorial Engine",
-        change_note=f"AI-generated first draft from investigation #{job.id}; requires editorial review.",
+        change_note=(
+            f"AI-generated evidence update from investigation #{job.id}; requires editorial review."
+            if action == "updated"
+            else f"AI-generated first draft from investigation #{job.id}; requires editorial review."
+        ),
     ))
     return {
         "story_id": story.id, "headline": story.headline, "status": "draft",
-        "source_count": len(stored_sources), "editorial_review_required": True,
+        "action": action, "revision_number": revision_number,
+        "source_count": len(source_rows), "editorial_review_required": True,
     }
-
 
 def process_one_job(db: Session, provider: InvestigationProvider, job: InvestigationJob) -> None:
     job.status = "running"
