@@ -172,3 +172,71 @@ def test_new_conflict_automatically_queues_investigation(investigation_client):
     assert jobs.status_code == 200
     assert len(jobs.json()) == 1
     assert jobs.json()[0]["status"] == "queued"
+
+
+def test_analysis_validates_information_quality_and_builds_traceable_article_draft(investigation_client):
+    snapshot = {
+        "articles": [{"id": 7, "title": "Original report", "url": "https://example.test/a", "publisher": "Example"}],
+        "existing_evidence": [{"id": 12, "source_title": "Official statistics", "source_url": "https://example.test/data", "publisher": "Statistics Office"}],
+        "edition": {"institution_sources": []},
+    }
+    result = validate_analysis({
+        "summary": "A sourced summary.", "claims": [], "research_tasks": [],
+        "newsworthiness": {"score": 72, "rationale": "Significant consequences."},
+        "information_quality": {
+            "score": 48, "rationale": "The reporting has gaps.",
+            "dimensions": {"factual_support": 4, "perspective_coverage": 2, "context": 3, "source_independence": 1, "specificity": 4, "transparency": 3},
+        },
+        "article_draft": {
+            "headline": "What the river dispute means for residents",
+            "dek": "A sourced first assessment.",
+            "editorial_angle": "Compare the parties' positions with the evidence.",
+            "body_markdown": "## What happened\n\n" + ("The available reporting describes the council decision and the disagreement among affected parties. " * 3),
+            "source_article_ids": [7, 999], "research_evidence_ids": [12, 999],
+        },
+    }, snapshot)
+    assert result["newsworthiness"]["score"] == 72
+    assert result["information_quality"]["score"] == 48
+    assert result["information_quality"]["dimensions"]["source_independence"] == 1
+    assert result["article_draft"]["source_article_ids"] == [7]
+    assert result["article_draft"]["research_evidence_ids"] == [12]
+    assert result["article_draft"]["has_traceable_sources"] is True
+
+
+def test_completed_investigation_automatically_creates_sourced_story_draft(investigation_client):
+    from app.models import Story, StoryRevision, StorySource
+    conflict_id, profile_id = investigation_client.test_ids
+    queued = investigation_client.post(f"/conflicts/{conflict_id}/investigations?profile_id={profile_id}").json()
+
+    class ArticleProvider:
+        def analyze(self, snapshot):
+            return validate_analysis({
+                "summary": "A sourced first analysis.",
+                "claims": [], "omissions": [], "perspectives": [],
+                "research_tasks": [], "uncertainties": [],
+                "newsworthiness": {"score": 64, "rationale": "The decision has public consequences."},
+                "information_quality": {"score": 42, "rationale": "Only one article is available.", "dimensions": {}},
+                "article_draft": {
+                    "headline": "What the river plan means for residents",
+                    "dek": "A first assessment based on available reporting.",
+                    "editorial_angle": "Explain the decision and what remains unknown.",
+                    "body_markdown": "## The decision\n\n" + ("The supplied report says the council approved a plan. The available material does not yet establish its long-term effects. " * 3),
+                    "source_article_ids": [snapshot["articles"][0]["id"]],
+                    "research_evidence_ids": [],
+                },
+            }, snapshot)
+
+    with investigation_client.test_session() as db:
+        job = db.get(InvestigationJob, queued["id"])
+        process_one_job(db, ArticleProvider(), job)
+        db.refresh(job)
+        assert job.status == "completed"
+        generated = job.result["generated_article"]
+        assert generated["status"] == "draft"
+        assert generated["editorial_review_required"] is True
+        story = db.get(Story, generated["story_id"])
+        assert story is not None and story.status == "draft"
+        assert story.author_name == "AI Editorial Engine"
+        assert len(db.query(StorySource).filter_by(story_id=story.id).all()) == 1
+        revision = db.query(StoryRevision).filter_by(story_id=story.id).one()
+        assert "AI-generated first draft" in revision.change_note

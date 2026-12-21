@@ -21,7 +21,7 @@ from app.core.database import SessionLocal
 from app.models import (
     Conflict, ConflictArticle, ConflictParty, ConflictResearchProfile,
     InvestigationJob, NewsworthinessAssessment, PublicationEditionProfile,
-    ResearchEvidence, Source, SourceArticle,
+    ResearchEvidence, Source, SourceArticle, Story, StorySource, StoryRevision,
 )
 
 logger = logging.getLogger("daily_obstruction.investigation")
@@ -104,8 +104,16 @@ class OpenAICompatibleProvider:
             "Identify relevant missing context and concrete research tasks; a directory entry is not evidence unless retrieved content is included. "
             "Compare retrieved institutional material with article claims, noting disagreements, definitions, dates and coverage limitations. "
             "Coverage volume is not importance. Do not equate media attention with newsworthiness. "
-            "Return one JSON object with keys: summary, claims, omissions, perspectives, research_tasks, "
-            "uncertainties, newsworthiness. claims is an array of objects {text, article_ids, evidence_ids, caveat, verification}. verification is {status, rationale, supporting_article_ids, contradicting_article_ids, supporting_evidence_ids, contradicting_evidence_ids}; status must be supported, contradicted, mixed, or insufficient. Assess the supplied material only: supported means the cited material directly supports the claim, contradicted means supplied material directly conflicts, mixed means material supports and conflicts, and insufficient means the supplied material cannot establish it. Do not treat a publisher repeating a claim as independent verification. Cite only supplied IDs; explain source limitations and distinguish direct evidence from an article merely reporting an assertion. "
+            "Assess information quality separately from newsworthiness and media attention. Score information_quality from 0-100 "
+            "based on factual_support, perspective_coverage, context, source_independence, specificity and transparency. "
+            "Explain each dimension using only supplied material; do not reward raw article volume or treat publisher count as proof of independence. "
+            "Also produce an actual substantive first-draft article in article_draft with headline, dek, editorial_angle, body_markdown, "
+            "source_article_ids and research_evidence_ids. Explain what happened, why it matters, competing interests, what is known, "
+            "what is disputed, missing context and uncertainties. Use only supplied facts and references. Do not invent quotations, "
+            "statistics, events or sources. Attribute claims, distinguish fact from allegation and analysis, and disclose evidence gaps. "
+            "Only include source IDs actually used in the draft. If material is too thin, explain its limits rather than filling gaps with guesses. "
+            "Return one JSON object with keys: summary, claims, omissions, perspectives, research_tasks, uncertainties, newsworthiness, "
+            "information_quality, article_draft. claims is an array of objects {text, article_ids, evidence_ids, caveat, verification}. verification is {status, rationale, supporting_article_ids, contradicting_article_ids, supporting_evidence_ids, contradicting_evidence_ids}; status must be supported, contradicted, mixed, or insufficient. Assess the supplied material only: supported means the cited material directly supports the claim, contradicted means supplied material directly conflicts, mixed means material supports and conflicts, and insufficient means the supplied material cannot establish it. Do not treat a publisher repeating a claim as independent verification. Cite only supplied IDs; explain source limitations and distinguish direct evidence from an article merely reporting an assertion. "
             "omissions and perspectives are arrays of strings; research_tasks is an array of "
             "{question, institution_names, why_it_matters}; uncertainties is an array of strings; "
             "newsworthiness is {score, rationale}. Score may be null or 0-100 and must explain its basis."
@@ -251,6 +259,35 @@ def validate_analysis(result: dict, snapshot: dict) -> dict:
     if isinstance(score, bool) or not isinstance(score, (int, float)) or not 0 <= score <= 100:
         score = None
     newsworthiness = result.get("newsworthiness") if isinstance(result.get("newsworthiness"), dict) else {}
+    raw_quality = result.get("information_quality") if isinstance(result.get("information_quality"), dict) else {}
+    quality_score = raw_quality.get("score")
+    if isinstance(quality_score, bool) or not isinstance(quality_score, (int, float)) or not 0 <= quality_score <= 100:
+        quality_score = None
+    raw_dimensions = raw_quality.get("dimensions") if isinstance(raw_quality.get("dimensions"), dict) else {}
+    dimension_names = ("factual_support", "perspective_coverage", "context", "source_independence", "specificity", "transparency")
+    quality_dimensions = {}
+    for name in dimension_names:
+        value = raw_dimensions.get(name)
+        quality_dimensions[name] = max(0, min(5, int(value))) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+    raw_article = result.get("article_draft") if isinstance(result.get("article_draft"), dict) else {}
+    raw_article_ids = raw_article.get("source_article_ids", [])
+    raw_research_ids = raw_article.get("research_evidence_ids", [])
+    safe_article_ids = list(dict.fromkeys(x for x in raw_article_ids if isinstance(x, int) and not isinstance(x, bool) and x in article_ids)) if isinstance(raw_article_ids, list) else []
+    safe_research_ids = list(dict.fromkeys(x for x in raw_research_ids if isinstance(x, int) and not isinstance(x, bool) and x in evidence_ids)) if isinstance(raw_research_ids, list) else []
+    article_headline = raw_article.get("headline")
+    article_body = raw_article.get("body_markdown")
+    safe_article_draft = None
+    if isinstance(article_headline, str) and len(article_headline.strip()) >= 5 and isinstance(article_body, str) and len(article_body.strip()) >= 120:
+        safe_article_draft = {
+            "headline": article_headline.strip()[:500],
+            "dek": str(raw_article.get("dek") or "")[:2000],
+            "editorial_angle": str(raw_article.get("editorial_angle") or "")[:12000],
+            "body_markdown": article_body.strip()[:100000],
+            "source_article_ids": safe_article_ids,
+            "research_evidence_ids": safe_research_ids,
+            "has_traceable_sources": bool(safe_article_ids or safe_research_ids),
+        }
     return {
         "summary": str(result.get("summary") or "")[:6000],
         "claims": safe_claims,
@@ -263,6 +300,13 @@ def validate_analysis(result: dict, snapshot: dict) -> dict:
             "rationale": str(newsworthiness.get("rationale") or "")[:4000],
             "caveat": "AI-generated assessment; monitored coverage is not a measure of real-world importance.",
         },
+        "information_quality": {
+            "score": quality_score,
+            "rationale": str(raw_quality.get("rationale") or "")[:4000],
+            "dimensions": quality_dimensions,
+            "caveat": "Measures the informativeness of supplied reporting and evidence, not the truth of every claim or the importance of the underlying event.",
+        },
+        "article_draft": safe_article_draft,
         "source_index": [
             {"article_id": item["id"], "title": item["title"], "url": item["url"], "publisher": item["publisher"]}
             for item in snapshot.get("articles", [])
@@ -373,6 +417,75 @@ def enqueue_for_all_editions(db: Session, conflict_id: int) -> list[Investigatio
     return [enqueue_investigation(db, conflict_id, profile.id) for profile in profiles]
 
 
+def _create_generated_story(db: Session, job: InvestigationJob, result: dict) -> dict | None:
+    """Persist the investigation's sourced AI article as an editable draft."""
+    draft = result.get("article_draft")
+    if not isinstance(draft, dict) or not draft.get("has_traceable_sources"):
+        return None
+    article_map = {item["id"]: item for item in job.input_snapshot.get("articles", [])}
+    evidence_map = {item["id"]: item for item in job.input_snapshot.get("existing_evidence", []) if item.get("id") is not None}
+    source_refs = []
+    for article_id in draft.get("source_article_ids", []):
+        article = article_map.get(article_id)
+        if article:
+            source_refs.append({
+                "source_article_id": article_id, "research_evidence_id": None,
+                "source_label": article["title"], "source_url": article["url"],
+                "publisher": article.get("publisher"), "usage_type": "context",
+                "note": "Referenced by AI-generated article draft.",
+            })
+    for evidence_id in draft.get("research_evidence_ids", []):
+        evidence = evidence_map.get(evidence_id)
+        if evidence:
+            source_refs.append({
+                "source_article_id": None, "research_evidence_id": evidence_id,
+                "source_label": evidence.get("source_title") or "Research evidence",
+                "source_url": evidence.get("source_url") or "",
+                "publisher": evidence.get("publisher"), "usage_type": "supports",
+                "note": "Referenced by AI-generated article draft.",
+            })
+    if not source_refs:
+        return None
+    story = Story(
+        conflict_id=job.conflict_id, headline=draft["headline"],
+        dek=draft.get("dek") or None, editorial_angle=draft.get("editorial_angle") or None,
+        body_markdown=draft["body_markdown"], status="draft",
+        author_name="AI Editorial Engine",
+    )
+    db.add(story)
+    db.flush()
+    stored_sources = []
+    for reference in source_refs:
+        source = StorySource(story_id=story.id, **reference)
+        db.add(source)
+        stored_sources.append(source)
+    db.flush()
+    snapshot = {
+        "content": {
+            "headline": story.headline, "dek": story.dek,
+            "editorial_angle": story.editorial_angle,
+            "body_markdown": story.body_markdown, "author_name": story.author_name,
+        },
+        "status": story.status,
+        "source_references": [{
+            "id": item.id, "source_article_id": item.source_article_id,
+            "research_evidence_id": item.research_evidence_id,
+            "source_label": item.source_label, "source_url": item.source_url,
+            "publisher": item.publisher, "usage_type": item.usage_type,
+            "note": item.note, "added_at": item.added_at.isoformat() if item.added_at else None,
+        } for item in stored_sources],
+    }
+    db.add(StoryRevision(
+        story_id=story.id, revision_number=1, snapshot=snapshot,
+        changed_by="AI Editorial Engine",
+        change_note=f"AI-generated first draft from investigation #{job.id}; requires editorial review.",
+    ))
+    return {
+        "story_id": story.id, "headline": story.headline, "status": "draft",
+        "source_count": len(stored_sources), "editorial_review_required": True,
+    }
+
+
 def process_one_job(db: Session, provider: InvestigationProvider, job: InvestigationJob) -> None:
     job.status = "running"
     job.started_at = datetime.now(timezone.utc)
@@ -380,10 +493,17 @@ def process_one_job(db: Session, provider: InvestigationProvider, job: Investiga
     db.commit()
     try:
         job.result = provider.analyze(job.input_snapshot)
+        generated = _create_generated_story(db, job, job.result)
+        job.result["generated_article"] = generated or {
+            "status": "not_created",
+            "reason": "The analysis did not return a substantive draft with at least one traceable supplied source.",
+        }
         job.status = "completed"
         job.last_error = None
         job.completed_at = datetime.now(timezone.utc)
     except Exception as exc:
+        db.rollback()
+        job = db.get(InvestigationJob, job.id)
         job.status = "failed"
         job.last_error = f"{type(exc).__name__}: {exc}"[:4000]
         logger.exception("AI investigation failed job_id=%s", job.id)
