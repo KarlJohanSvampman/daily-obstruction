@@ -212,3 +212,17 @@
 .information-quality-dimensions span{display:flex;justify-content:space-between;gap:4px;padding:6px 7px;background:#f7f8f5;border:1px solid #e9ece5;border-radius:4px}
 .information-quality-dimensions small{font-size:9px;color:#7b877c;text-transform:capitalize}
 .information-quality-dimensions b{font-size:10px;color:#4f6753;white-space:nowrap}
+
+
+/* M35: make claim-level provenance and verification coverage legible. */
+.claim-audit-summary{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 12px}
+.claim-audit-summary span{padding:5px 8px;border:1px solid #e4e9e1;border-radius:4px;background:#fff;color:#657267;font-size:9px;font-weight:600}
+.claim-check{padding:11px 0;border-top:1px solid #e9eee7}
+.claim-check-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
+.claim-check-head>b{flex:1;min-width:0}
+.claim-references{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;margin-top:10px}
+.claim-references>div{min-width:0;padding:8px;background:#fff;border:1px solid #e8ede6;border-radius:4px}
+.claim-references small{display:block;margin:0 0 4px;color:#788579;font-size:9px}
+.claim-references a{display:inline-flex;align-items:center;gap:4px;overflow-wrap:anywhere}
+.claim-evidence-warning{padding:8px;background:#fff8e9;border:1px solid #f0e2c2;border-radius:4px;color:#8a6c34!important}
+@media(max-width:850px){.claim-references{grid-template-columns:1fr}}
