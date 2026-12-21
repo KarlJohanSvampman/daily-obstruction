@@ -164,3 +164,52 @@ def test_refresh_failure_uses_retry_backoff(monkeypatch):
     finally:
         Base.metadata.drop_all(bind=engine)
         engine.dispose()
+
+
+
+def test_refresh_can_target_only_named_institutions(monkeypatch):
+    from app.institutional_sources import refresh_institutional_sources
+    from app.models import InstitutionalSourceSync, ResearchEvidence
+
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    TestingSession = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+    Base.metadata.create_all(bind=engine)
+    now = datetime.now(timezone.utc)
+    with TestingSession() as db:
+        conflict = Conflict(title="Water allocation dispute")
+        profile = PublicationEditionProfile(
+            country_code="SE", country_name="Sweden", language_code="sv-SE",
+            title="Edition", slug="targeted-edition", timezone="Europe/Stockholm",
+            institution_sources=[
+                {"name": "Statistics Office", "url": "https://stats.example.org/report"},
+                {"name": "Environment Agency", "url": "https://environment.example.org/water"},
+            ],
+            enabled=True,
+        )
+        db.add_all([conflict, profile])
+        db.commit()
+        ids = conflict.id, profile.id
+
+    fetched_calls = []
+    monkeypatch.setattr("app.institutional_sources.fetch_official_source", lambda url: (
+        fetched_calls.append(url) or {
+            "content": "Official water figures and methodology details. " * 4,
+            "content_hash": ("c" if "stats." in url else "d") * 64,
+            "content_type": "text/html", "http_status": 200, "retrieved_at": now,
+        }
+    ))
+    monkeypatch.setattr("app.institutional_sources.enqueue_for_all_editions", lambda db, conflict_id: [])
+    try:
+        with TestingSession() as db:
+            result = refresh_institutional_sources(
+                db, *ids, now=now, institution_names=["statistics office", "Not Configured"],
+            )
+            assert result["retrieved"] == 1
+            assert result["requested_institutions"] == ["not configured", "statistics office"]
+            assert result["unmatched_institutions"] == ["not configured"]
+            assert fetched_calls == ["https://stats.example.org/report"]
+            assert db.query(ResearchEvidence).count() == 1
+            assert db.query(InstitutionalSourceSync).count() == 1
+    finally:
+        Base.metadata.drop_all(bind=engine)
+        engine.dispose()

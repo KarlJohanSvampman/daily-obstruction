@@ -240,3 +240,41 @@ def test_completed_investigation_automatically_creates_sourced_story_draft(inves
         assert len(db.query(StorySource).filter_by(story_id=story.id).all()) == 1
         revision = db.query(StoryRevision).filter_by(story_id=story.id).one()
         assert "AI-generated first draft" in revision.change_note
+
+
+
+def test_investigation_executes_named_research_tasks_before_saving_result(investigation_client, monkeypatch):
+    from app import institutional_sources
+    calls = []
+    monkeypatch.setattr(
+        institutional_sources, "refresh_institutional_sources",
+        lambda db, conflict_id, profile_id, **kwargs: (
+            calls.append((conflict_id, profile_id, kwargs)) or {
+                "retrieved": 1, "failed": 0, "requested_institutions": kwargs.get("institution_names", []),
+            }
+        ),
+    )
+    conflict_id, profile_id = investigation_client.test_ids
+    queued = investigation_client.post(f"/conflicts/{conflict_id}/investigations?profile_id={profile_id}").json()
+
+    class TaskProvider:
+        def analyze(self, snapshot):
+            return validate_analysis({
+                "summary": "Primary-source follow-up is needed.",
+                "claims": [], "omissions": [], "perspectives": [],
+                "research_tasks": [{
+                    "question": "What do the official figures show?",
+                    "institution_names": ["Statistics Office"],
+                    "why_it_matters": "The article claims a change in public spending.",
+                }],
+                "uncertainties": ["Official figures have not yet been retrieved."],
+                "newsworthiness": {"score": 55, "rationale": "Public spending has broad consequences."},
+            }, snapshot)
+
+    with investigation_client.test_session() as db:
+        job = db.get(InvestigationJob, queued["id"])
+        process_one_job(db, TaskProvider(), job)
+        db.refresh(job)
+        assert job.status == "completed"
+        assert calls == [(conflict_id, profile_id, {"institution_names": ["Statistics Office"]})]
+        assert job.result["research_enrichment"]["retrieved"] == 1
