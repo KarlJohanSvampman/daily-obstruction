@@ -122,6 +122,7 @@ def test_authority_api_keeps_unknown_and_not_established_distinct(authority_clie
 def test_authority_api_rejects_cross_conflict_actors_and_unlinked_sources(authority_client):
     conflict_id, other_conflict_id, article_id, _ = authority_client.test_ids
     actor = authority_client.post(f"/conflicts/{conflict_id}/actors", json={"name": "Local Board"}).json()
+    other_actor = authority_client.post(f"/conflicts/{conflict_id}/actors", json={"name": "Local Candidate"}).json()
     foreign_actor = authority_client.post(f"/conflicts/{other_conflict_id}/actors", json={"name": "Foreign Board"}).json()
 
     cross_conflict = authority_client.post(f"/conflicts/{conflict_id}/authority-relationships", json={
@@ -131,14 +132,14 @@ def test_authority_api_rejects_cross_conflict_actors_and_unlinked_sources(author
     assert cross_conflict.status_code == 422
 
     both_sources = authority_client.post(f"/conflicts/{conflict_id}/authority-relationships", json={
-        "source_actor_id": actor["id"], "target_actor_id": actor["id"],
-        "relationship_type": "influences", "description": "Self relationship should be rejected.",
+        "source_actor_id": actor["id"], "target_actor_id": other_actor["id"],
+        "relationship_type": "influences", "description": "Two provenance references should be rejected.",
         "source_article_id": article_id, "research_evidence_id": authority_client.test_ids[3],
     })
     assert both_sources.status_code == 422
 
     missing_source = authority_client.post(f"/conflicts/{conflict_id}/authority-relationships", json={
-        "source_actor_id": actor["id"], "target_actor_id": actor["id"] + 100,
+        "source_actor_id": actor["id"], "target_actor_id": other_actor["id"],
         "relationship_type": "appoints", "description": "The source article is not linked.",
         "source_article_id": article_id + 100,
     })
