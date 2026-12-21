@@ -140,3 +140,50 @@ def test_publication_requires_named_approval_and_passes_readiness_checks(client)
     published = client.post(f"/stories/{story_id}/transition", json={"target_status": "published"})
     assert published.status_code == 200
     assert published.json()["status"] == "published"
+
+
+
+def test_publication_readiness_reports_evidence_quality_without_treating_warnings_as_blockers(client):
+    conflict_id, article_id, evidence_id = client.test_ids
+    story = client.post("/stories", json={
+        "conflict_id": conflict_id,
+        "headline": "What residents need to know about the river plan",
+        "body_markdown": "This report explains the council decision, the stated rationale, the likely effects on residents, the evidence currently available, the limits of that evidence, and the questions that remain open for further investigation.",
+    }).json()
+    story_id = story["id"]
+    client.post(f"/stories/{story_id}/sources", json={
+        "source_article_id": article_id,
+        "usage_type": "attributes",
+    })
+    readiness = client.get(f"/stories/{story_id}/publication-readiness").json()
+    assert readiness["evidence_profile"] == {
+        "source_count": 1,
+        "unique_publishers": 1,
+        "article_sources": 1,
+        "research_sources": 0,
+        "usage_counts": {"supports": 0, "attributes": 1, "context": 0, "challenges": 0},
+    }
+    warning_keys = {item["key"] for item in readiness["quality_warnings"]}
+    assert "limited_source_base" in warning_keys
+    assert "limited_publisher_diversity" in warning_keys
+    assert "no_challenging_evidence" in warning_keys
+    # Quality warnings inform the editor but do not silently become hard gates.
+    assert readiness["ready"] is False  # named approval is still missing
+
+
+def test_evidence_quality_warnings_clear_as_source_roles_and_publishers_expand(client):
+    conflict_id, article_id, evidence_id = client.test_ids
+    story = client.post("/stories", json={
+        "conflict_id": conflict_id,
+        "headline": "A balanced account of the river plan",
+        "body_markdown": "This report explains the decision, the stated rationale, the effects on residents, the evidence available, and the questions that remain open for further investigation.",
+    }).json()
+    story_id = story["id"]
+    client.post(f"/stories/{story_id}/sources", json={"source_article_id": article_id, "usage_type": "supports"})
+    client.post(f"/stories/{story_id}/sources", json={"research_evidence_id": evidence_id, "usage_type": "challenges"})
+    readiness = client.get(f"/stories/{story_id}/publication-readiness").json()
+    assert readiness["evidence_profile"]["source_count"] == 2
+    assert readiness["evidence_profile"]["research_sources"] == 1
+    assert readiness["evidence_profile"]["usage_counts"]["challenges"] == 1
+    assert "limited_source_base" not in {item["key"] for item in readiness["quality_warnings"]}
+    assert "no_challenging_evidence" not in {item["key"] for item in readiness["quality_warnings"]}
