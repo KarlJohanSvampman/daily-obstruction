@@ -158,8 +158,14 @@ def refresh_institutional_sources(
     force: bool = False,
     max_sources: int = MAX_SOURCES_PER_REQUEST,
     now: datetime | None = None,
+    institution_names: list[str] | None = None,
 ) -> dict:
-    """Refresh due sources with per-conflict/edition freshness and failure backoff."""
+    """Refresh due sources with per-conflict/edition freshness and failure backoff.
+
+    When institution_names is supplied, only matching configured sources are
+    considered. This lets investigation follow-up tasks retrieve targeted
+    primary-source evidence rather than re-fetching the entire directory.
+    """
     conflict = db.get(Conflict, conflict_id)
     if conflict is None:
         raise ValueError("Conflict not found")
@@ -173,9 +179,15 @@ def refresh_institutional_sources(
     current = _as_utc(now or datetime.now(timezone.utc))
     refresh_after = timedelta(hours=max(1, settings.institutional_source_refresh_hours))
     retry_after = timedelta(hours=max(1, settings.institutional_source_retry_hours))
+    requested_names = {
+        str(name).strip().casefold()
+        for name in (institution_names or [])
+        if isinstance(name, str) and name.strip()
+    }
     results = []
     changed = False
     attempted = 0
+    matched_names = set()
 
     for institution in directory:
         if attempted >= max(0, max_sources):
@@ -183,6 +195,9 @@ def refresh_institutional_sources(
         if not isinstance(institution, dict):
             continue
         name = str(institution.get("name") or "Unnamed institution")[:200]
+        if requested_names and name.casefold() not in requested_names:
+            continue
+        matched_names.add(name.casefold())
         url = str(institution.get("url") or "")[:2048]
         if not url:
             results.append({"institution": name, "status": "failed", "reason": "Institution URL is missing"})
@@ -274,8 +289,11 @@ def refresh_institutional_sources(
             db.rollback()
             logger.exception("Could not queue updated investigation after institutional retrieval")
 
+    unmatched_names = sorted(requested_names - matched_names)
     return {
         "conflict_id": conflict_id, "profile_id": profile_id,
+        "requested_institutions": sorted(requested_names),
+        "unmatched_institutions": unmatched_names,
         "retrieved": sum(x["status"] == "retrieved" for x in results),
         "unchanged": sum(x["status"] == "unchanged" for x in results),
         "failed": sum(x["status"] == "failed" for x in results),

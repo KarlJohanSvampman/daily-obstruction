@@ -493,11 +493,39 @@ def process_one_job(db: Session, provider: InvestigationProvider, job: Investiga
     db.commit()
     try:
         analysis_result = provider.analyze(job.input_snapshot)
+        research_tasks = analysis_result.get("research_tasks", []) if isinstance(analysis_result, dict) else []
+        requested_institutions = list(dict.fromkeys(
+            name.strip()
+            for task in research_tasks if isinstance(task, dict)
+            for name in (task.get("institution_names", []) if isinstance(task.get("institution_names"), list) else [])
+            if isinstance(name, str) and name.strip()
+        ))
+        research_enrichment = None
+        if job.profile_id is not None and requested_institutions:
+            # Import locally to avoid the institutional_sources -> investigation
+            # router dependency becoming a module-import cycle.
+            from app.institutional_sources import refresh_institutional_sources
+            try:
+                research_enrichment = refresh_institutional_sources(
+                    db, job.conflict_id, job.profile_id,
+                    institution_names=requested_institutions,
+                )
+            except Exception as exc:
+                logger.warning(
+                    "Targeted research enrichment failed job_id=%s: %s",
+                    job.id, type(exc).__name__,
+                )
+                research_enrichment = {
+                    "status": "failed",
+                    "reason": f"{type(exc).__name__}: {exc}"[:500],
+                    "requested_institutions": requested_institutions,
+                }
         generated = _create_generated_story(db, job, analysis_result)
         # Reassign the JSON value rather than mutating it in place so SQLAlchemy
         # reliably persists the generated-article metadata with the job result.
         job.result = {
             **analysis_result,
+            "research_enrichment": research_enrichment,
             "generated_article": generated or {
                 "status": "not_created",
                 "reason": "The analysis did not return a substantive draft with at least one traceable supplied source.",
