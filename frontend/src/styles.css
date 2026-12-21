@@ -185,3 +185,15 @@
 .assessment-component-list .neutral{color:#899187}
 .assessment-confidence-note{margin:9px 0 0;color:#7d897f;font-size:9px;line-height:1.5}
 @media(max-width:520px){.assessment-history-head{align-items:flex-start;flex-direction:column}.assessment-component-list{grid-template-columns:1fr}}
+
+/* Editorial evidence quality audit */
+.evidence-audit-stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px;margin:12px 0}
+.evidence-audit-stats>div{display:grid;gap:3px;padding:9px;background:#f7f9f6;border:1px solid #e9eee8;border-radius:5px}
+.evidence-audit-stats b{font-size:17px;color:#405545}
+.evidence-audit-stats small,.evidence-role-counts{font-size:9px;color:#849087}
+.evidence-role-counts{display:flex;flex-wrap:wrap;gap:6px 10px;padding-bottom:10px;border-bottom:1px solid #edf0ea}
+.evidence-role-counts b{color:#596b5d}
+.evidence-audit-warnings{display:grid;gap:7px;margin-top:10px}
+.evidence-audit-warnings p,.evidence-audit-clear{display:flex;align-items:flex-start;gap:7px;margin:0;padding:8px;background:#fff8ed;border:1px solid #f1e4ce;border-radius:4px;color:#87683f;font-size:10px;line-height:1.45}
+.evidence-audit-warnings svg,.evidence-audit-clear svg{flex:0 0 auto;margin-top:1px}
+.evidence-audit-clear{margin-top:10px;background:#eff6ef;border-color:#e0ebdf;color:#55785d}

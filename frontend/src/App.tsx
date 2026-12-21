@@ -543,6 +543,7 @@ function StoryWorkspace({tab}:{tab:string}) {
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
   const [notice,setNotice]=useState('');
+  const [readiness,setReadiness]=useState<any>(null);
   const [preview,setPreview]=useState(false);
   const conflict=conflicts.find(c=>c.id===selectedConflict);
   const story=stories.find(s=>s.id===selectedStory);
@@ -580,6 +581,15 @@ function StoryWorkspace({tab}:{tab:string}) {
     if(story){setHeadline(story.headline);setDek(story.dek||'');setAngle(story.editorial_angle||'');setBody(story.body_markdown||'');setAuthor(story.author_name||'Editorial desk');}
     else {setHeadline('');setDek('');setAngle('');setBody('');}
   },[selectedStory,stories]);
+  useEffect(()=>{
+    if(!selectedStory){setReadiness(null);return;}
+    let cancelled=false;
+    void fetch('/api/stories/'+selectedStory+'/publication-readiness')
+      .then(async r=>{if(!r.ok)throw new Error('Could not load evidence quality audit');return r.json();})
+      .then(data=>{if(!cancelled)setReadiness(data);})
+      .catch(()=>{if(!cancelled)setReadiness(null);});
+    return()=>{cancelled=true;};
+  },[selectedStory,story?.sources.length,story?.status]);
   useEffect(()=>{
     if(!selectedStory){setRevisions([]);return;}
     let cancelled=false;
@@ -682,6 +692,13 @@ function StoryWorkspace({tab}:{tab:string}) {
             </div>
           </div>
           <aside className="story-side">
+            <div className="panel story-side-panel evidence-audit-panel"><div className="panel-head"><div><h3>Evidence quality audit</h3><p>Editorial warnings, not automatic fact checks</p></div><span className="period">{readiness?.evidence_profile?.source_count??story.sources.length} SOURCES</span></div>
+              {readiness?<><div className="evidence-audit-stats"><div><b>{readiness.evidence_profile.unique_publishers}</b><small>Publishers</small></div><div><b>{readiness.evidence_profile.article_sources}</b><small>News articles</small></div><div><b>{readiness.evidence_profile.research_sources}</b><small>Research records</small></div></div>
+                <div className="evidence-role-counts">{Object.entries(readiness.evidence_profile.usage_counts).map(([key,value])=><span key={key}>{key}: <b>{String(value)}</b></span>)}</div>
+                {readiness.quality_warnings.length?<div className="evidence-audit-warnings">{readiness.quality_warnings.map((warning:any)=><p key={warning.key}><ShieldAlert size={12}/>{warning.message}</p>)}</div>:<p className="evidence-audit-clear"><Check size={13}/> No configured evidence-quality warnings.</p>}
+                <small className="story-workflow-hint">Publisher diversity is a clue, not proof of independent reporting. Review source content and limitations directly.</small>
+              </>:<p className="research-empty">Evidence audit is loading…</p>}
+            </div>
             <div className="panel story-side-panel"><div className="panel-head"><div><h3>Workflow</h3><p>Explicit editorial sign-off</p></div></div><label>Author / editor<input value={author} onChange={e=>setAuthor(e.target.value)} disabled={!canEdit}/></label>
               <div className="story-workflow-actions">
                 {story.status==='draft'&&<button className="primary-action" disabled={busy||story.sources.length===0||headline.trim().length<5} onClick={()=>void transition('in_review')}>Submit for review</button>}
