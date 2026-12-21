@@ -328,7 +328,7 @@ def test_new_investigation_updates_existing_untouched_ai_draft(investigation_cli
 
 def test_new_investigation_does_not_overwrite_human_edited_ai_draft(investigation_client):
     from app.models import Story, StoryRevision
-    from app.investigation import _record_revision
+    from app.stories import _record_revision
     conflict_id, profile_id = investigation_client.test_ids
     first = investigation_client.post(f"/conflicts/{conflict_id}/investigations?profile_id={profile_id}").json()
 
