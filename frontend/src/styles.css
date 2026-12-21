@@ -149,3 +149,18 @@
 .insufficient-row{background:#fafbf9}
 @media(max-width:850px){.discrepancy-row{grid-template-columns:minmax(0,1fr) minmax(90px,.7fr);gap:12px}.discrepancy-gap{text-align:left}}
 @media(max-width:520px){.discrepancy-row{grid-template-columns:1fr 1fr}.discrepancy-title{grid-column:1/-1}.discrepancy-gap{text-align:left}}
+
+
+/* Evidence drill-down for attention discrepancy rows */
+.evidence-toggle{display:inline-flex;margin-top:8px;padding:5px 8px;border:1px solid #dfe6dc;border-radius:5px;background:#fff;color:#526b58;font-size:10px;font-weight:650;cursor:pointer}
+.attention-evidence-panel{padding:18px;border-top:1px solid #e8ede7;background:#fbfcfa}
+.attention-evidence-stats{display:flex;flex-wrap:wrap;gap:18px;padding:10px 0;color:#758176;font-size:10px}
+.attention-evidence-stats b{color:#405444;font-size:14px}
+.attention-publisher-list,.attention-article-list{margin-top:12px}
+.attention-publisher-list h4,.attention-article-list h4{margin:0 0 8px;color:#526456;font-size:11px}
+.attention-publisher-list>div{display:flex;justify-content:space-between;gap:12px;padding:7px 0;border-top:1px solid #edf0ea;font-size:10px}
+.attention-publisher-list>div span,.attention-article-list a span{color:#879187}
+.attention-article-list{display:grid;gap:6px}
+.attention-article-list a{display:grid;gap:3px;padding:9px 10px;border:1px solid #edf0ea;border-radius:5px;background:#fff;color:#46584a;text-decoration:none;font-size:10px}
+.attention-article-list a:hover{border-color:#b8c8b7}
+@media(max-width:600px){.attention-publisher-list>div{flex-direction:column;gap:3px}.attention-evidence-stats{gap:10px}}
