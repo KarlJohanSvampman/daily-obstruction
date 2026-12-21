@@ -276,5 +276,5 @@ def test_investigation_executes_named_research_tasks_before_saving_result(invest
         process_one_job(db, TaskProvider(), job)
         db.refresh(job)
         assert job.status == "completed"
-        assert calls == [(conflict_id, profile_id, {"institution_names": ["Statistics Office"]})]
+        assert calls == [(conflict_id, profile_id, {"institution_names": ["Statistics Sweden"]})]
         assert job.result["research_enrichment"]["retrieved"] == 1
