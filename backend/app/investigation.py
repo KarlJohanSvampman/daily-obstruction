@@ -427,7 +427,7 @@ def _create_generated_story(db: Session, job: InvestigationJob, result: dict) ->
     source_refs = []
     for article_id in draft.get("source_article_ids", []):
         article = article_map.get(article_id)
-        if article:
+        if article and db.get(SourceArticle, article_id) is not None:
             source_refs.append({
                 "source_article_id": article_id, "research_evidence_id": None,
                 "source_label": article["title"], "source_url": article["url"],
@@ -436,7 +436,7 @@ def _create_generated_story(db: Session, job: InvestigationJob, result: dict) ->
             })
     for evidence_id in draft.get("research_evidence_ids", []):
         evidence = evidence_map.get(evidence_id)
-        if evidence:
+        if evidence and db.get(ResearchEvidence, evidence_id) is not None:
             source_refs.append({
                 "source_article_id": None, "research_evidence_id": evidence_id,
                 "source_label": evidence.get("source_title") or "Research evidence",

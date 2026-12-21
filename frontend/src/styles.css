@@ -207,3 +207,8 @@
 .generated-article-notice div{display:grid;gap:3px}
 .generated-article-notice b{font-size:11px}
 .generated-article-notice small{font-size:10px;line-height:1.45;color:#6e8171}
+
+.information-quality-dimensions{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin:8px 0 12px}
+.information-quality-dimensions span{display:flex;justify-content:space-between;gap:4px;padding:6px 7px;background:#f7f8f5;border:1px solid #e9ece5;border-radius:4px}
+.information-quality-dimensions small{font-size:9px;color:#7b877c;text-transform:capitalize}
+.information-quality-dimensions b{font-size:10px;color:#4f6753;white-space:nowrap}
