@@ -38,7 +38,7 @@ def test_assessment_breakdown_contributions_sum_to_score_and_confidence_is_separ
         rationale="A transparent rationale.", assessed_at=datetime(2026, 12, 20, tzinfo=timezone.utc),
     )
     result = build_assessment_history([item])[0]
-    assert round(sum(x["contribution"] for x in result["score_components"].values()), 1) == item.score
+    assert round(sum(x["contribution"] for x in result["score_components"].values()), 2) == item.score
     assert result["score_components"]["impact"]["weight"] == 0.25
     assert result["change_from_previous"] is None
     assert result["evidence_quality"] == 2

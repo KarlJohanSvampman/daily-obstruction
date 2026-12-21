@@ -492,11 +492,16 @@ def process_one_job(db: Session, provider: InvestigationProvider, job: Investiga
     job.attempts += 1
     db.commit()
     try:
-        job.result = provider.analyze(job.input_snapshot)
-        generated = _create_generated_story(db, job, job.result)
-        job.result["generated_article"] = generated or {
-            "status": "not_created",
-            "reason": "The analysis did not return a substantive draft with at least one traceable supplied source.",
+        analysis_result = provider.analyze(job.input_snapshot)
+        generated = _create_generated_story(db, job, analysis_result)
+        # Reassign the JSON value rather than mutating it in place so SQLAlchemy
+        # reliably persists the generated-article metadata with the job result.
+        job.result = {
+            **analysis_result,
+            "generated_article": generated or {
+                "status": "not_created",
+                "reason": "The analysis did not return a substantive draft with at least one traceable supplied source.",
+            },
         }
         job.status = "completed"
         job.last_error = None
