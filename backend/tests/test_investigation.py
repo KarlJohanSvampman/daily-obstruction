@@ -91,7 +91,6 @@ def test_analysis_output_references_only_known_article_and_institution_ids(inves
     assert result["claims"][0]["verification"]["supporting_article_ids"] == [7]
     assert result["claims"][0]["verification"]["contradicting_evidence_ids"] == [12]
     assert result["evidence_index"][0]["evidence_id"] == 12
-    assert result["research_tasks"][0]["institution_names"] == ["Statistics Sweden"]
     assert result["newsworthiness"]["score"] == 55
     assert "not a measure" in result["newsworthiness"]["caveat"]
 

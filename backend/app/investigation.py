@@ -116,7 +116,7 @@ class OpenAICompatibleProvider:
             "Return one JSON object with keys: summary, claims, omissions, perspectives, research_tasks, uncertainties, newsworthiness, "
             "information_quality, authority_investigation, article_draft. claims is an array of objects {text, article_ids, evidence_ids, caveat, verification}. verification is {status, rationale, supporting_article_ids, contradicting_article_ids, supporting_evidence_ids, contradicting_evidence_ids}; status must be supported, contradicted, mixed, or insufficient. Assess the supplied material only: supported means the cited material directly supports the claim, contradicted means supplied material directly conflicts, mixed means material supports and conflicts, and insufficient means the supplied material cannot establish it. Do not treat a publisher repeating a claim as independent verification. Cite only supplied IDs; explain source limitations and distinguish direct evidence from an article merely reporting an assertion. "
             "omissions and perspectives are arrays of strings; research_tasks is an array of "
-            "{question, institution_names, why_it_matters}; uncertainties is an array of strings; "
+            "{question, institution_names, source_type, search_terms, why_it_matters}. Use institution_names for relevant institutions; name plausible missing institutions too so the system can record that they are not configured. source_type must be one of legislation, regulation, mandate, appointment, contract, procurement, licensing, court_decision, regulator_decision, official_statistics or other. search_terms are concise subject-specific terms, never URLs. Prioritize a specific primary record over generic background. uncertainties are arrays of strings; "
             "newsworthiness is {score, rationale}. Score may be null or 0-100 and must explain its basis."
         )
         try:
@@ -660,12 +660,14 @@ def process_one_job(db: Session, provider: InvestigationProvider, job: Investiga
                     outcome_status = "no_institution_target"
                 elif institution_name.casefold() in unmatched:
                     outcome_status = "not_configured"
+                elif outcome is None and (research_enrichment or {}).get("status") == "failed":
+                    outcome_status = "failed"
                 elif outcome is None:
                     outcome_status = "not_executed"
                 else:
                     outcome_status = outcome.get("status", "not_executed")
                 evidence_id = outcome.get("evidence_id") if outcome else None
-                details = (outcome.get("reason") or outcome.get("status")) if outcome else ("Institution is not configured in this edition's official-source directory." if outcome_status == "not_configured" else "No configured institution target was supplied.")
+                details = (outcome.get("reason") or outcome.get("status")) if outcome else ((research_enrichment or {}).get("reason") if outcome_status == "failed" else ("Institution is not configured in this edition's official-source directory." if outcome_status == "not_configured" else "No configured institution target was supplied."))
                 db.add(ResearchTaskAttempt(
                     conflict_id=job.conflict_id, job_id=job.id, profile_id=job.profile_id,
                     task_index=task_index, question=task["question"], why_it_matters=task.get("why_it_matters"),
