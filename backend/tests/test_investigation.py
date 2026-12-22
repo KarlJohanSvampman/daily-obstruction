@@ -205,6 +205,22 @@ def test_analysis_validates_information_quality_and_builds_traceable_article_dra
     assert result["article_draft"]["has_traceable_sources"] is True
     assert result["editorial_relevance"]["action_status"] == "unknown"
     assert result["editorial_relevance"]["research_completeness"] == "insufficient"
+    malformed = validate_analysis({
+        "claims": [], "research_tasks": [],
+        "editorial_relevance": {"action_status": [], "research_completeness": {}},
+    }, snapshot)
+    assert malformed["editorial_relevance"]["action_status"] == "unknown"
+    assert malformed["editorial_relevance"]["research_completeness"] == "insufficient"
+    populated = validate_analysis({
+        "claims": [], "research_tasks": [],
+        "editorial_relevance": {
+            "action_status": "announced", "research_completeness": "partial",
+            "confidence": 0.7, "coverage_gaps": ["No primary decision record supplied."],
+        },
+    }, snapshot)
+    assert populated["editorial_relevance"]["action_status"] == "announced"
+    assert populated["editorial_relevance"]["research_completeness"] == "partial"
+    assert populated["editorial_relevance"]["coverage_gaps"] == ["No primary decision record supplied."]
 
 
 def test_completed_investigation_automatically_creates_sourced_story_draft(investigation_client):

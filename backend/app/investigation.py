@@ -114,6 +114,8 @@ class OpenAICompatibleProvider:
             "what is disputed, missing context and uncertainties. Use only supplied facts and references. Do not invent quotations, "
             "statistics, events or sources. Attribute claims, distinguish fact from allegation and analysis, and disclose evidence gaps. "
             "Only include source IDs actually used in the draft. If material is too thin, explain its limits rather than filling gaps with guesses. "
+            "Return editorial_relevance as {reported_narrative, underlying_event, action_status, responsible_actor, consequence_mechanism, affected_parties, what_changed, coverage_gaps, public_relevance, research_completeness, confidence, unresolved_questions}. " +
+            "research_completeness must be sufficient_for_initial_assessment, partial or insufficient. action_status must be proposed, announced, initiated, completed, blocked, reversed, ongoing or unknown. " +
             "Return one JSON object with keys: summary, claims, omissions, perspectives, research_tasks, uncertainties, newsworthiness, "
             "information_quality, authority_investigation, article_draft. claims is an array of objects {text, article_ids, evidence_ids, caveat, verification}. verification is {status, rationale, supporting_article_ids, contradicting_article_ids, supporting_evidence_ids, contradicting_evidence_ids}; status must be supported, contradicted, mixed, or insufficient. Assess the supplied material only: supported means the cited material directly supports the claim, contradicted means supplied material directly conflicts, mixed means material supports and conflicts, and insufficient means the supplied material cannot establish it. Do not treat a publisher repeating a claim as independent verification. Cite only supplied IDs; explain source limitations and distinguish direct evidence from an article merely reporting an assertion. "
             "omissions and perspectives are arrays of strings; research_tasks is an array of "
@@ -369,14 +371,14 @@ def validate_analysis(result: dict, snapshot: dict) -> dict:
     editorial_relevance = {
         "reported_narrative": str(raw_relevance.get("reported_narrative") or "")[:3000],
         "underlying_event": str(raw_relevance.get("underlying_event") or "")[:3000],
-        "action_status": action_status if action_status in action_statuses else "unknown",
+        "action_status": action_status if isinstance(action_status, str) and action_status in action_statuses else "unknown",
         "responsible_actor": str(raw_relevance.get("responsible_actor") or "")[:500],
         "consequence_mechanism": str(raw_relevance.get("consequence_mechanism") or "")[:4000],
         "affected_parties": [str(x)[:500] for x in raw_relevance.get("affected_parties", [])[:30]] if isinstance(raw_relevance.get("affected_parties"), list) else [],
         "what_changed": str(raw_relevance.get("what_changed") or "")[:4000],
         "coverage_gaps": [str(x)[:2000] for x in raw_relevance.get("coverage_gaps", [])[:40]] if isinstance(raw_relevance.get("coverage_gaps"), list) else [],
         "public_relevance": str(raw_relevance.get("public_relevance") or "")[:4000],
-        "research_completeness": raw_relevance.get("research_completeness") if raw_relevance.get("research_completeness") in {"sufficient_for_initial_assessment", "partial", "insufficient"} else "insufficient",
+        "research_completeness": raw_relevance.get("research_completeness") if isinstance(raw_relevance.get("research_completeness"), str) and raw_relevance.get("research_completeness") in {"sufficient_for_initial_assessment", "partial", "insufficient"} else "insufficient",
         "confidence": max(0.0, min(1.0, float(raw_relevance["confidence"]))) if isinstance(raw_relevance.get("confidence"), (int, float)) and not isinstance(raw_relevance.get("confidence"), bool) else None,
         "unresolved_questions": [str(x)[:2000] for x in raw_relevance.get("unresolved_questions", [])[:40]] if isinstance(raw_relevance.get("unresolved_questions"), list) else [],
     }
