@@ -258,7 +258,7 @@ def _evidence_out(item: ResearchEvidence) -> dict:
 
 
 def _assessment_out(item: NewsworthinessAssessment) -> dict:
-    return {key: getattr(item, key) for key in (
+    return {key: getattr(item, key, None) for key in (
         "id", "conflict_id", "impact", "scale", "severity", "duration",
         "proximity", "public_interest", "evidence_quality", "score", "rationale", "methodology_version", "agency_assessment_ids", "assessed_at"
     )}

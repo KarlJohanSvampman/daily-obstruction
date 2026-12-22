@@ -283,8 +283,6 @@ class NewsworthinessAssessment(Base):
     evidence_quality: Mapped[int] = mapped_column(Integer, nullable=False)
     score: Mapped[float] = mapped_column(nullable=False)
     rationale: Mapped[str] = mapped_column(Text, nullable=False)
-    methodology_version: Mapped[str] = mapped_column(String(40), default="m40-v1", nullable=False)
-    agency_assessment_ids: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
     assessed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
 

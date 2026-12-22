@@ -203,3 +203,28 @@ def test_agency_assessment_rejects_cross_conflict_and_ambiguous_evidence(authori
         "action": "The agency made a decision.", "event_status": "rumoured",
     })
     assert unknown_status.status_code == 422
+
+
+def test_newsworthiness_assessment_snapshots_agency_evidence_without_changing_score(authority_client):
+    conflict_id, _, _, evidence_id = authority_client.test_ids
+    agency = authority_client.post(f"/conflicts/{conflict_id}/agency-assessments", json={
+        "event_status": "announced",
+        "action": "The minister announced an intended review.",
+        "practical_consequences": "No immediate legal change has occurred.",
+        "uncertainty": "The review has not yet been initiated.",
+        "epistemic_status": "established",
+        "research_evidence_id": evidence_id,
+    })
+    assert agency.status_code == 201
+    assessment = authority_client.post(f"/conflicts/{conflict_id}/assessments", json={
+        "impact": 3, "scale": 3, "severity": 3, "duration": 3,
+        "proximity": 3, "public_interest": 3, "evidence_quality": 2,
+        "rationale": "The underlying issue may affect public services.",
+    })
+    assert assessment.status_code == 201
+    result = assessment.json()
+    assert result["score"] == 50.0
+    assert result["methodology_version"] == "m40-v1"
+    assert result["agency_assessment_ids"] == [agency.json()["id"]]
+    assert "announced" in result["rationale"]
+    assert "No immediate legal change has occurred." in result["rationale"]
