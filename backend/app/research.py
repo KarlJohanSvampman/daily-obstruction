@@ -174,6 +174,9 @@ class AssessmentCreate(BaseModel):
     rationale: str = Field(min_length=10, max_length=12000)
 
 
+NEWSWORTHINESS_METHODOLOGY_VERSION = "m40-v1"
+
+
 def calculate_newsworthiness_score(payload: AssessmentCreate) -> float:
     """Map the weighted 1–5 editorial rubric to 0–100; confidence stays separate."""
     weighted = (
@@ -257,7 +260,7 @@ def _evidence_out(item: ResearchEvidence) -> dict:
 def _assessment_out(item: NewsworthinessAssessment) -> dict:
     return {key: getattr(item, key) for key in (
         "id", "conflict_id", "impact", "scale", "severity", "duration",
-        "proximity", "public_interest", "evidence_quality", "score", "rationale", "assessed_at"
+        "proximity", "public_interest", "evidence_quality", "score", "rationale", "methodology_version", "agency_assessment_ids", "assessed_at"
     )}
 
 
@@ -350,9 +353,28 @@ def delete_evidence(conflict_id: int, evidence_id: int, db: Session = Depends(ge
 @router.post("/{conflict_id}/assessments", status_code=status.HTTP_201_CREATED)
 def add_assessment(conflict_id: int, payload: AssessmentCreate, db: Session = Depends(get_db)):
     _require_conflict(db, conflict_id)
-    # Evidence quality is confidence, not newsworthiness.
+    # Agency findings inform the rationale, but do not alter rubric weights.
+    agency_rows = db.scalars(select(AgencyConsequenceAssessment).where(
+        AgencyConsequenceAssessment.conflict_id == conflict_id
+    ).order_by(AgencyConsequenceAssessment.recorded_at, AgencyConsequenceAssessment.id)).all()
     score = calculate_newsworthiness_score(payload)
-    item = NewsworthinessAssessment(conflict_id=conflict_id, score=score, **payload.model_dump())
+    rationale = payload.rationale
+    if agency_rows:
+        lines = ["\n\nAgency and consequence evidence considered (M40):"]
+        for row in agency_rows:
+            consequence = row.practical_consequences or row.what_changed or "No practical consequence established."
+            lines.append(
+                f"- Assessment #{row.id}: {row.event_status}; {row.epistemic_status}; "
+                f"action: {row.action}; consequence: {consequence}; "
+                f"uncertainty: {row.uncertainty or 'Not specified.'}"
+            )
+        rationale += "\n".join(lines)
+    item = NewsworthinessAssessment(
+        conflict_id=conflict_id, score=score, rationale=rationale,
+        methodology_version=NEWSWORTHINESS_METHODOLOGY_VERSION,
+        agency_assessment_ids=[row.id for row in agency_rows],
+        **payload.model_dump(exclude={"rationale"}),
+    )
     db.add(item)
     db.commit()
     db.refresh(item)
