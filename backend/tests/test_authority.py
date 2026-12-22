@@ -156,3 +156,50 @@ def test_authority_api_scopes_reads_and_deletes_to_conflict(authority_client):
     deleted = authority_client.delete(f"/conflicts/{conflict_id}/actors/{actor['id']}")
     assert deleted.status_code == 204
     assert authority_client.patch(f"/conflicts/{conflict_id}/actors/{actor['id']}", json={"role": "Changed"}).status_code == 404
+
+
+
+def test_agency_assessment_records_action_consequence_and_epistemic_status(authority_client):
+    from app.models import AgencyConsequenceAssessment
+    conflict_id, _, article_id, evidence_id = authority_client.test_ids
+    actor = authority_client.post(f"/conflicts/{conflict_id}/actors", json={
+        "name": "Transport Ministry", "actor_type": "government_body",
+    }).json()
+    response = authority_client.post(f"/conflicts/{conflict_id}/agency-assessments", json={
+        "event_status": "completed",
+        "action": "The ministry issued the binding route approval.",
+        "actor_id": actor["id"],
+        "decision_basis": "Statutory approval power under section 12.",
+        "what_changed": "The route became legally approved.",
+        "practical_consequences": "Construction may proceed subject to remaining permits.",
+        "affected_parties": ["Residents", "Transport operator"],
+        "epistemic_status": "established",
+        "confidence": 0.9,
+        "research_evidence_id": evidence_id,
+    })
+    assert response.status_code == 201
+    assert response.json()["event_status"] == "completed"
+    assert response.json()["what_changed"] == "The route became legally approved."
+    assert response.json()["source_article_id"] is None
+    history = authority_client.get(f"/conflicts/{conflict_id}/agency-assessments")
+    assert history.status_code == 200
+    assert len(history.json()) == 1
+    assert history.json()[0]["actor_id"] == actor["id"]
+
+
+def test_agency_assessment_rejects_cross_conflict_and_ambiguous_evidence(authority_client):
+    conflict_id, other_conflict_id, article_id, evidence_id = authority_client.test_ids
+    foreign = authority_client.post(f"/conflicts/{other_conflict_id}/actors", json={"name": "Foreign Agency"}).json()
+    bad_actor = authority_client.post(f"/conflicts/{conflict_id}/agency-assessments", json={
+        "action": "The agency made a decision.", "actor_id": foreign["id"],
+    })
+    assert bad_actor.status_code == 422
+    both_sources = authority_client.post(f"/conflicts/{conflict_id}/agency-assessments", json={
+        "action": "The agency made a decision.", "source_article_id": article_id,
+        "research_evidence_id": evidence_id,
+    })
+    assert both_sources.status_code == 422
+    unknown_status = authority_client.post(f"/conflicts/{conflict_id}/agency-assessments", json={
+        "action": "The agency made a decision.", "event_status": "rumoured",
+    })
+    assert unknown_status.status_code == 422

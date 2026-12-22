@@ -6,7 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
-from app.models import (AuthorityRelationship, Conflict, ConflictArticle, ConflictParty, ConflictResearchProfile, InstitutionalActor, NewsworthinessAssessment, ResearchEvidence)
+from app.models import (AgencyConsequenceAssessment, AuthorityRelationship, Conflict, ConflictArticle, ConflictParty, ConflictResearchProfile, InstitutionalActor, NewsworthinessAssessment, ResearchEvidence)
 
 router = APIRouter(prefix="/conflicts", tags=["conflict research"])
 
@@ -357,6 +357,79 @@ def add_assessment(conflict_id: int, payload: AssessmentCreate, db: Session = De
     db.commit()
     db.refresh(item)
     return _assessment_out(item)
+
+
+
+AGENCY_EVENT_STATUSES = {"completed", "announced", "proposed", "attempted", "disputed", "unknown"}
+AGENCY_EPISTEMIC_STATUSES = {"established", "claimed", "disputed", "not_established", "unknown"}
+
+
+class AgencyConsequenceCreate(BaseModel):
+    event_status: str = "unknown"
+    action: str = Field(min_length=5, max_length=12000)
+    actor_id: int | None = None
+    decision_basis: str | None = Field(default=None, max_length=12000)
+    authority_relationship_id: int | None = None
+    what_changed: str | None = Field(default=None, max_length=12000)
+    practical_consequences: str | None = Field(default=None, max_length=12000)
+    affected_parties: list[str] = Field(default_factory=list, max_length=50)
+    uncertainty: str | None = Field(default=None, max_length=12000)
+    epistemic_status: str = "unknown"
+    confidence: float | None = Field(default=None, ge=0, le=1)
+    source_article_id: int | None = None
+    research_evidence_id: int | None = None
+
+
+def _agency_assessment_out(item: AgencyConsequenceAssessment) -> dict:
+    return {key: getattr(item, key) for key in (
+        "id", "conflict_id", "event_status", "action", "actor_id", "decision_basis",
+        "authority_relationship_id", "what_changed", "practical_consequences",
+        "affected_parties", "uncertainty", "epistemic_status", "confidence",
+        "source_article_id", "research_evidence_id", "recorded_at"
+    )}
+
+
+@router.get("/{conflict_id}/agency-assessments")
+def list_agency_assessments(conflict_id: int, db: Session = Depends(get_db)):
+    _require_conflict(db, conflict_id)
+    rows = db.scalars(select(AgencyConsequenceAssessment).where(
+        AgencyConsequenceAssessment.conflict_id == conflict_id
+    ).order_by(AgencyConsequenceAssessment.recorded_at.desc(), AgencyConsequenceAssessment.id.desc())).all()
+    return [_agency_assessment_out(item) for item in rows]
+
+
+@router.post("/{conflict_id}/agency-assessments", status_code=status.HTTP_201_CREATED)
+def add_agency_assessment(conflict_id: int, payload: AgencyConsequenceCreate, db: Session = Depends(get_db)):
+    _require_conflict(db, conflict_id)
+    values = payload.model_dump()
+    if values["event_status"] not in AGENCY_EVENT_STATUSES:
+        raise HTTPException(422, "Unknown event_status")
+    if values["epistemic_status"] not in AGENCY_EPISTEMIC_STATUSES:
+        raise HTTPException(422, "Unknown epistemic_status")
+    if values["source_article_id"] is not None and values["research_evidence_id"] is not None:
+        raise HTTPException(422, "Link either a source article or research evidence, not both")
+    if values["actor_id"] is not None and db.scalar(select(InstitutionalActor).where(
+        InstitutionalActor.id == values["actor_id"], InstitutionalActor.conflict_id == conflict_id
+    )) is None:
+        raise HTTPException(422, "Actor must belong to this conflict")
+    if values["authority_relationship_id"] is not None and db.scalar(select(AuthorityRelationship).where(
+        AuthorityRelationship.id == values["authority_relationship_id"],
+        AuthorityRelationship.conflict_id == conflict_id,
+    )) is None:
+        raise HTTPException(422, "Authority relationship must belong to this conflict")
+    if values["source_article_id"] is not None and db.scalar(select(ConflictArticle).where(
+        ConflictArticle.conflict_id == conflict_id, ConflictArticle.article_id == values["source_article_id"]
+    )) is None:
+        raise HTTPException(422, "Source article must be linked to this conflict")
+    if values["research_evidence_id"] is not None and db.scalar(select(ResearchEvidence).where(
+        ResearchEvidence.conflict_id == conflict_id, ResearchEvidence.id == values["research_evidence_id"]
+    )) is None:
+        raise HTTPException(422, "Research evidence must belong to this conflict")
+    item = AgencyConsequenceAssessment(conflict_id=conflict_id, **values)
+    db.add(item)
+    db.commit()
+    db.refresh(item)
+    return _agency_assessment_out(item)
 
 
 @router.get("/{conflict_id}/authority")
