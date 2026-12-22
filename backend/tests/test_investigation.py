@@ -203,6 +203,8 @@ def test_analysis_validates_information_quality_and_builds_traceable_article_dra
     assert result["article_draft"]["source_article_ids"] == [7]
     assert result["article_draft"]["research_evidence_ids"] == [12]
     assert result["article_draft"]["has_traceable_sources"] is True
+    assert result["editorial_relevance"]["action_status"] == "unknown"
+    assert result["editorial_relevance"]["research_completeness"] == "insufficient"
 
 
 def test_completed_investigation_automatically_creates_sourced_story_draft(investigation_client):
