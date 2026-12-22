@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.core.database import get_db
 from app.investigation import enqueue_for_all_editions
-from app.models import Conflict, InstitutionalSourceSync, InvestigationJob, PublicationEditionProfile, ResearchEvidence
+from app.models import Conflict, InstitutionalSourceSync, InvestigationJob, PublicationEditionProfile, ResearchEvidence, ResearchTaskAttempt
 
 logger = logging.getLogger("daily_obstruction.institutional_sources")
 router = APIRouter(tags=["institutional sources"])
@@ -220,10 +220,10 @@ def refresh_institutional_sources(
         last_attempt = _as_utc(sync.last_attempt_at)
         if not force:
             if last_success and current - last_success < refresh_after:
-                results.append({"institution": name, "status": "fresh", "last_success_at": last_success.isoformat()})
+                results.append({"institution": name, "status": "fresh", "source_url": url, "last_success_at": last_success.isoformat()})
                 continue
             if sync.last_error and last_attempt and current - last_attempt < retry_after:
-                results.append({"institution": name, "status": "backoff", "reason": sync.last_error})
+                results.append({"institution": name, "status": "backoff", "source_url": url, "reason": sync.last_error})
                 continue
 
         attempted += 1
@@ -259,7 +259,7 @@ def refresh_institutional_sources(
             sync.last_content_hash = fetched["content_hash"]
             sync.last_error = None
             db.commit()
-            results.append({"institution": name, "status": status_value, "evidence_id": evidence_id,
+            results.append({"institution": name, "status": status_value, "evidence_id": evidence_id, "source_url": url,
                             "content_chars": len(fetched["content"]), "retrieved_at": fetched["retrieved_at"].isoformat()})
         except Exception as exc:
             db.rollback()
@@ -273,7 +273,7 @@ def refresh_institutional_sources(
                 sync.last_error = f"{type(exc).__name__}: {exc}"[:1000]
                 db.commit()
             logger.warning("Institution retrieval failed for conflict_id=%s institution=%s: %s", conflict_id, name, type(exc).__name__)
-            results.append({"institution": name, "status": "failed", "reason": str(exc)[:300]})
+            results.append({"institution": name, "status": "failed", "source_url": url, "reason": str(exc)[:300]})
 
     if changed:
         # The queued jobs were built before this evidence arrived. Supersede those
@@ -315,3 +315,22 @@ def retrieve_institutional_sources(conflict_id: int, profile_id: int, db: Sessio
     if not (profile.institution_sources or []):
         raise HTTPException(422, "This national edition has no institutional sources configured")
     return refresh_institutional_sources(db, conflict_id, profile_id, force=True)
+
+
+@router.get("/conflicts/{conflict_id}/research/task-runs")
+def list_research_task_runs(conflict_id: int, db: Session = Depends(get_db)):
+    """Return task-level retrieval outcomes, including unconfigured targets."""
+    if db.get(Conflict, conflict_id) is None:
+        raise HTTPException(404, "Conflict not found")
+    rows = db.scalars(select(ResearchTaskAttempt).where(
+        ResearchTaskAttempt.conflict_id == conflict_id
+    ).order_by(ResearchTaskAttempt.attempted_at.desc(), ResearchTaskAttempt.id.desc())).all()
+    return [{
+        "id": row.id, "job_id": row.job_id, "profile_id": row.profile_id,
+        "task_index": row.task_index, "question": row.question,
+        "why_it_matters": row.why_it_matters, "source_type": row.source_type,
+        "search_terms": row.search_terms, "institution_name": row.institution_name,
+        "source_url": row.source_url, "status": row.status,
+        "evidence_id": row.evidence_id, "details": row.details,
+        "attempted_at": row.attempted_at,
+    } for row in rows]
