@@ -201,10 +201,12 @@ def validate_analysis(result: dict, snapshot: dict) -> dict:
         actor_names.add(name.casefold())
         existing_id = actor.get("existing_actor_id")
         existing = existing_actor_by_id.get(existing_id) if isinstance(existing_id, int) and not isinstance(existing_id, bool) else None
+        if existing is not None and existing.get("name") != name:
+            existing = None
         if existing is None and name in existing_actor_by_name:
             existing = existing_actor_by_name[name]
         actor_rows.append({
-            "name": name, "actor_type": actor.get("actor_type") if actor.get("actor_type") in {"person", "company", "government_body", "regulator", "court", "public_institution", "political_party", "ngo", "organisation", "other"} else "other",
+            "name": name, "actor_type": actor.get("actor_type") if isinstance(actor.get("actor_type"), str) and actor.get("actor_type") in {"person", "company", "government_body", "regulator", "court", "public_institution", "political_party", "ngo", "organisation", "other"} else "other",
             "role": str(actor.get("role") or "")[:3000], "jurisdiction": str(actor.get("jurisdiction") or "")[:500],
             "existing_actor_id": existing.get("id") if existing else None,
             "article_ids": list(dict.fromkeys(x for x in actor.get("article_ids", []) if isinstance(x, int) and not isinstance(x, bool) and x in article_ids)) if isinstance(actor.get("article_ids"), list) else [],
@@ -230,8 +232,8 @@ def validate_analysis(result: dict, snapshot: dict) -> dict:
             continue
         relationship_rows.append({
             "source_actor": source_name, "target_actor": target_name,
-            "relationship_type": rel.get("relationship_type") if rel.get("relationship_type") in valid_relationship_types else "other",
-            "status": rel.get("status") if rel.get("status") in valid_statuses else "unknown",
+            "relationship_type": rel.get("relationship_type") if isinstance(rel.get("relationship_type"), str) and rel.get("relationship_type") in valid_relationship_types else "other",
+            "status": rel.get("status") if isinstance(rel.get("status"), str) and rel.get("status") in valid_statuses else "unknown",
             "description": str(rel.get("description") or "")[:4000], "legal_basis": str(rel.get("legal_basis") or "")[:4000],
             "jurisdiction": str(rel.get("jurisdiction") or "")[:500], "scope": str(rel.get("scope") or "")[:3000],
             "limitations": str(rel.get("limitations") or "")[:3000],
@@ -243,7 +245,7 @@ def validate_analysis(result: dict, snapshot: dict) -> dict:
         })
     authority_investigation = {
         "actors": actor_rows, "relationships": relationship_rows,
-        "decision_owner": str(raw_authority.get("decision_owner") or "")[:2000],
+        "decision_owner": canonical_names.get(raw_authority.get("decision_owner", "").casefold(), "")[:250] if isinstance(raw_authority.get("decision_owner"), str) else "",
         "responsible_actors": [canonical_names[x.casefold()] for x in raw_authority.get("responsible_actors", []) if isinstance(x, str) and x.casefold() in canonical_names][:30] if isinstance(raw_authority.get("responsible_actors"), list) else [],
         "practical_agents": [canonical_names[x.casefold()] for x in raw_authority.get("practical_agents", []) if isinstance(x, str) and x.casefold() in canonical_names][:30] if isinstance(raw_authority.get("practical_agents"), list) else [],
         "actual_action": str(raw_authority.get("actual_action") or "")[:4000],
