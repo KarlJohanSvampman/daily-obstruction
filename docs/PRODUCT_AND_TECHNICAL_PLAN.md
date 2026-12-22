@@ -139,3 +139,7 @@ M38 makes AI-generated research tasks actionable against the edition's configure
 
 ### M39 scope boundary
 M39 stores source-linked assessments of actions and consequences as immutable records. It distinguishes completed actions from announcements, proposals, attempts, disputed events and unknowns; records the actor, decision basis, changed state, practical consequences, affected parties and uncertainty; and preserves the distinction between an established finding, a claim, a dispute, a documented lack of establishment and an unknown. It does not automatically infer that a formal authority relationship caused an outcome, nor does it alter the newsworthiness score. Evidence must be linked to the same conflict, and missing evidence remains uncertainty rather than a negative finding.
+
+
+### M40 scope boundary
+M40 snapshots methodology version `m40-v1` and the exact agency/consequence assessment IDs considered by each new newsworthiness assessment. Their event status, epistemic status, action, practical consequences and uncertainty inform the assessment rationale. The existing weighted score formula is unchanged; authority evidence does not mechanically increase or reduce a score. Information quality and media attention remain separate. Existing historical assessments are not rewritten.
