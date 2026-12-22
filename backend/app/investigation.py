@@ -19,8 +19,8 @@ from app.core.config import settings
 from app.core.database import get_db
 from app.core.database import SessionLocal
 from app.models import (
-    Conflict, ConflictArticle, ConflictParty, ConflictResearchProfile,
-    InvestigationJob, NewsworthinessAssessment, PublicationEditionProfile,
+    AuthorityRelationship, Conflict, ConflictArticle, ConflictParty, ConflictResearchProfile,
+    InstitutionalActor, InvestigationJob, NewsworthinessAssessment, PublicationEditionProfile,
     ResearchEvidence, Source, SourceArticle, Story, StorySource, StoryRevision,
 )
 
@@ -107,13 +107,14 @@ class OpenAICompatibleProvider:
             "Assess information quality separately from newsworthiness and media attention. Score information_quality from 0-100 "
             "based on factual_support, perspective_coverage, context, source_independence, specificity and transparency. "
             "Explain each dimension using only supplied material; do not reward raw article volume or treat publisher count as proof of independence. "
+            "Conduct an explicit institutional authority investigation. Identify relevant actors, formal decision owners, responsible institutions, practical agents and material unknowns. Distinguish legal authority, responsibility, jurisdiction, operational control, ownership, regulation, funding, contractual power, recommendation, influence and public statements. For every claimed relationship state its direction, type, epistemic status (established, claimed, disputed, not_established, unknown), legal or procedural basis, jurisdiction, scope, limitations, time period and confidence. Establish what action or decision actually occurred and what changed; do not infer authority from association, titles, proximity or rhetoric. A recommendation is not an appointment; an announced intention is not a completed decision. Test specific government levers over private actors rather than assuming control or independence. Prefer supplied primary-source evidence; the institution directory is only a lead list. If no relevant power is demonstrated, distinguish a documented finding from insufficient research. Unknown is not the same as not established. Return authority_investigation with actors [{name, actor_type, role, jurisdiction, existing_actor_id, article_ids, evidence_ids, caveat}] and relationships [{source_actor, target_actor, relationship_type, status, description, legal_basis, jurisdiction, scope, limitations, confidence, valid_from, valid_to, article_ids, evidence_ids, caveat}], decision_owner, responsible_actors, practical_agents, actual_action, consequences, open_questions and research_gaps. Actor names must be consistent across relationships. Cite only supplied article/evidence IDs. Do not invent institutional records or imply research was performed when the source content is absent. " +
             "Also produce an actual substantive first-draft article in article_draft with headline, dek, editorial_angle, body_markdown, "
             "source_article_ids and research_evidence_ids. Explain what happened, why it matters, competing interests, what is known, "
             "what is disputed, missing context and uncertainties. Use only supplied facts and references. Do not invent quotations, "
             "statistics, events or sources. Attribute claims, distinguish fact from allegation and analysis, and disclose evidence gaps. "
             "Only include source IDs actually used in the draft. If material is too thin, explain its limits rather than filling gaps with guesses. "
             "Return one JSON object with keys: summary, claims, omissions, perspectives, research_tasks, uncertainties, newsworthiness, "
-            "information_quality, article_draft. claims is an array of objects {text, article_ids, evidence_ids, caveat, verification}. verification is {status, rationale, supporting_article_ids, contradicting_article_ids, supporting_evidence_ids, contradicting_evidence_ids}; status must be supported, contradicted, mixed, or insufficient. Assess the supplied material only: supported means the cited material directly supports the claim, contradicted means supplied material directly conflicts, mixed means material supports and conflicts, and insufficient means the supplied material cannot establish it. Do not treat a publisher repeating a claim as independent verification. Cite only supplied IDs; explain source limitations and distinguish direct evidence from an article merely reporting an assertion. "
+            "information_quality, authority_investigation, article_draft. claims is an array of objects {text, article_ids, evidence_ids, caveat, verification}. verification is {status, rationale, supporting_article_ids, contradicting_article_ids, supporting_evidence_ids, contradicting_evidence_ids}; status must be supported, contradicted, mixed, or insufficient. Assess the supplied material only: supported means the cited material directly supports the claim, contradicted means supplied material directly conflicts, mixed means material supports and conflicts, and insufficient means the supplied material cannot establish it. Do not treat a publisher repeating a claim as independent verification. Cite only supplied IDs; explain source limitations and distinguish direct evidence from an article merely reporting an assertion. "
             "omissions and perspectives are arrays of strings; research_tasks is an array of "
             "{question, institution_names, why_it_matters}; uncertainties is an array of strings; "
             "newsworthiness is {score, rationale}. Score may be null or 0-100 and must explain its basis."
@@ -186,6 +187,72 @@ def validate_analysis(result: dict, snapshot: dict) -> dict:
     tasks = result.get("research_tasks", [])
     if not isinstance(claims, list) or not isinstance(tasks, list):
         raise ProviderError("Provider response has invalid claims or research_tasks")
+    raw_authority = result.get("authority_investigation") if isinstance(result.get("authority_investigation"), dict) else {}
+    snapshot_actors = (snapshot.get("existing_authority_map") or {}).get("actors", [])
+    existing_actor_by_id = {a.get("id"): a for a in snapshot_actors if isinstance(a, dict) and isinstance(a.get("id"), int)}
+    existing_actor_by_name = {a.get("name"): a for a in snapshot_actors if isinstance(a, dict) and isinstance(a.get("name"), str)}
+    actor_rows, actor_names = [], set()
+    for actor in (raw_authority.get("actors", []) if isinstance(raw_authority.get("actors"), list) else [])[:50]:
+        if not isinstance(actor, dict) or not isinstance(actor.get("name"), str) or len(actor["name"].strip()) < 2:
+            continue
+        name = actor["name"].strip()[:250]
+        if name.casefold() in actor_names:
+            continue
+        actor_names.add(name.casefold())
+        existing_id = actor.get("existing_actor_id")
+        existing = existing_actor_by_id.get(existing_id) if isinstance(existing_id, int) and not isinstance(existing_id, bool) else None
+        if existing is not None and existing.get("name") != name:
+            existing = None
+        if existing is None and name in existing_actor_by_name:
+            existing = existing_actor_by_name[name]
+        actor_rows.append({
+            "name": name, "actor_type": actor.get("actor_type") if isinstance(actor.get("actor_type"), str) and actor.get("actor_type") in {"person", "company", "government_body", "regulator", "court", "public_institution", "political_party", "ngo", "organisation", "other"} else "other",
+            "role": str(actor.get("role") or "")[:3000], "jurisdiction": str(actor.get("jurisdiction") or "")[:500],
+            "existing_actor_id": existing.get("id") if existing else None,
+            "article_ids": list(dict.fromkeys(x for x in actor.get("article_ids", []) if isinstance(x, int) and not isinstance(x, bool) and x in article_ids)) if isinstance(actor.get("article_ids"), list) else [],
+            "evidence_ids": list(dict.fromkeys(x for x in actor.get("evidence_ids", []) if isinstance(x, int) and not isinstance(x, bool) and x in evidence_ids)) if isinstance(actor.get("evidence_ids"), list) else [],
+            "caveat": str(actor.get("caveat") or "")[:2000],
+        })
+    canonical_names = {a["name"].casefold(): a["name"] for a in actor_rows}
+    for name in existing_actor_by_name:
+        canonical_names.setdefault(name.casefold(), name)
+    relationship_rows = []
+    valid_relationship_types = {"regulates", "owns", "appoints", "nominates", "recommends", "funds", "contracts_with", "licenses", "enforces", "legislates_for", "delegates_to", "vetoes", "influences", "accountable_to", "no_demonstrated_authority", "other"}
+    valid_statuses = {"established", "claimed", "disputed", "not_established", "unknown"}
+    raw_relationships = raw_authority.get("relationships", []) if isinstance(raw_authority.get("relationships"), list) else []
+    for rel in raw_relationships[:80]:
+        if not isinstance(rel, dict):
+            continue
+        source_name, target_name = rel.get("source_actor"), rel.get("target_actor")
+        if not isinstance(source_name, str) or not isinstance(target_name, str):
+            continue
+        source_name = canonical_names.get(source_name.casefold())
+        target_name = canonical_names.get(target_name.casefold())
+        if not source_name or not target_name or source_name == target_name:
+            continue
+        relationship_rows.append({
+            "source_actor": source_name, "target_actor": target_name,
+            "relationship_type": rel.get("relationship_type") if isinstance(rel.get("relationship_type"), str) and rel.get("relationship_type") in valid_relationship_types else "other",
+            "status": rel.get("status") if isinstance(rel.get("status"), str) and rel.get("status") in valid_statuses else "unknown",
+            "description": str(rel.get("description") or "")[:4000], "legal_basis": str(rel.get("legal_basis") or "")[:4000],
+            "jurisdiction": str(rel.get("jurisdiction") or "")[:500], "scope": str(rel.get("scope") or "")[:3000],
+            "limitations": str(rel.get("limitations") or "")[:3000],
+            "confidence": max(0.0, min(1.0, float(rel["confidence"]))) if isinstance(rel.get("confidence"), (int, float)) and not isinstance(rel.get("confidence"), bool) else None,
+            "valid_from": str(rel.get("valid_from") or "")[:100], "valid_to": str(rel.get("valid_to") or "")[:100],
+            "article_ids": list(dict.fromkeys(x for x in rel.get("article_ids", []) if isinstance(x, int) and not isinstance(x, bool) and x in article_ids)) if isinstance(rel.get("article_ids"), list) else [],
+            "evidence_ids": list(dict.fromkeys(x for x in rel.get("evidence_ids", []) if isinstance(x, int) and not isinstance(x, bool) and x in evidence_ids)) if isinstance(rel.get("evidence_ids"), list) else [],
+            "caveat": str(rel.get("caveat") or "")[:2000],
+        })
+    authority_investigation = {
+        "actors": actor_rows, "relationships": relationship_rows,
+        "decision_owner": canonical_names.get(raw_authority.get("decision_owner", "").casefold(), "")[:250] if isinstance(raw_authority.get("decision_owner"), str) else "",
+        "responsible_actors": [canonical_names[x.casefold()] for x in raw_authority.get("responsible_actors", []) if isinstance(x, str) and x.casefold() in canonical_names][:30] if isinstance(raw_authority.get("responsible_actors"), list) else [],
+        "practical_agents": [canonical_names[x.casefold()] for x in raw_authority.get("practical_agents", []) if isinstance(x, str) and x.casefold() in canonical_names][:30] if isinstance(raw_authority.get("practical_agents"), list) else [],
+        "actual_action": str(raw_authority.get("actual_action") or "")[:4000],
+        "consequences": [str(x)[:2000] for x in raw_authority.get("consequences", [])[:30]] if isinstance(raw_authority.get("consequences"), list) else [],
+        "open_questions": [str(x)[:2000] for x in raw_authority.get("open_questions", [])[:30]] if isinstance(raw_authority.get("open_questions"), list) else [],
+        "research_gaps": [str(x)[:2000] for x in raw_authority.get("research_gaps", [])[:30]] if isinstance(raw_authority.get("research_gaps"), list) else [],
+    }
     safe_claims = []
     for claim in claims[:40]:
         if not isinstance(claim, dict) or not isinstance(claim.get("text"), str):
@@ -306,6 +373,7 @@ def validate_analysis(result: dict, snapshot: dict) -> dict:
             "dimensions": quality_dimensions,
             "caveat": "Measures the informativeness of supplied reporting and evidence, not the truth of every claim or the importance of the underlying event.",
         },
+        "authority_investigation": authority_investigation,
         "article_draft": safe_article_draft,
         "source_index": [
             {"article_id": item["id"], "title": item["title"], "url": item["url"], "publisher": item["publisher"]}
@@ -337,6 +405,8 @@ def build_snapshot(db: Session, conflict_id: int, profile_id: int | None = None)
     edition = db.get(PublicationEditionProfile, profile_id) if profile_id is not None else None
     if profile_id is not None and (edition is None or not edition.enabled):
         raise HTTPException(404, "Enabled national edition not found")
+    authority_actors = db.scalars(select(InstitutionalActor).where(InstitutionalActor.conflict_id == conflict_id).order_by(InstitutionalActor.id)).all()
+    authority_relationships = db.scalars(select(AuthorityRelationship).where(AuthorityRelationship.conflict_id == conflict_id).order_by(AuthorityRelationship.id)).all()
     articles = [{
         "id": link.article.id,
         "title": link.article.title,
@@ -359,6 +429,15 @@ def build_snapshot(db: Session, conflict_id: int, profile_id: int | None = None)
                 "affected_population", "open_questions",
             )
         },
+        "existing_authority_map": {
+            "actors": [{"id": a.id, "name": a.name, "actor_type": a.actor_type, "role": a.role, "jurisdiction": a.jurisdiction} for a in authority_actors],
+            "relationships": [{"id": r.id, "source_actor_id": r.source_actor_id, "target_actor_id": r.target_actor_id,
+                "relationship_type": r.relationship_type, "status": r.status, "description": r.description,
+                "legal_basis": r.legal_basis, "jurisdiction": r.jurisdiction, "scope": r.scope,
+                "limitations": r.limitations, "confidence": r.confidence,
+                "valid_from": r.valid_from.isoformat() if r.valid_from else None,
+                "valid_to": r.valid_to.isoformat() if r.valid_to else None} for r in authority_relationships],
+        },
         "parties": [{
             "name": item.name, "party_type": item.party_type, "role": item.role,
             "position": item.position, "interests": item.interests,
@@ -377,6 +456,9 @@ def build_snapshot(db: Session, conflict_id: int, profile_id: int | None = None)
         },
         "articles": articles,
         "guardrails": [
+            "Authority relationships are hypotheses until supported by supplied evidence; distinguish unknown from not established.",
+            "An actor's presence in the directory or authority map is not evidence that a claimed power exists.",
+            "Every actor and relationship reference returned by the model must resolve to this investigation snapshot.",
             "The supplied institutional directory is a research lead list, not retrieved evidence.",
             "Do not claim to have checked a source unless its content is present in this input.",
             "Attribute every claim to supplied article IDs; mark unsupported claims and uncertainty.",
