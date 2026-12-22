@@ -225,6 +225,32 @@ class AuthorityRelationship(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
 
 
+class AgencyConsequenceAssessment(Base):
+    """Immutable, source-linked assessment of an actual action and its consequences."""
+    __tablename__ = "agency_consequence_assessments"
+    __table_args__ = (
+        CheckConstraint("source_article_id IS NULL OR research_evidence_id IS NULL", name="ck_agency_assessment_single_source"),
+        CheckConstraint("confidence IS NULL OR (confidence >= 0 AND confidence <= 1)", name="ck_agency_assessment_confidence_range"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    conflict_id: Mapped[int] = mapped_column(ForeignKey("conflicts.id", ondelete="CASCADE"), nullable=False, index=True)
+    event_status: Mapped[str] = mapped_column(String(30), nullable=False)
+    action: Mapped[str] = mapped_column(Text, nullable=False)
+    actor_id: Mapped[int | None] = mapped_column(ForeignKey("institutional_actors.id", ondelete="SET NULL"), nullable=True, index=True)
+    decision_basis: Mapped[str | None] = mapped_column(Text)
+    authority_relationship_id: Mapped[int | None] = mapped_column(ForeignKey("authority_relationships.id", ondelete="SET NULL"), nullable=True)
+    what_changed: Mapped[str | None] = mapped_column(Text)
+    practical_consequences: Mapped[str | None] = mapped_column(Text)
+    affected_parties: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
+    uncertainty: Mapped[str | None] = mapped_column(Text)
+    epistemic_status: Mapped[str] = mapped_column(String(30), default="unknown", nullable=False)
+    confidence: Mapped[float | None] = mapped_column(nullable=True)
+    source_article_id: Mapped[int | None] = mapped_column(ForeignKey("source_articles.id", ondelete="SET NULL"))
+    research_evidence_id: Mapped[int | None] = mapped_column(ForeignKey("research_evidence.id", ondelete="SET NULL"))
+    recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
 class InstitutionalSourceSync(Base):
     __tablename__ = "institutional_source_syncs"
     __table_args__ = (
