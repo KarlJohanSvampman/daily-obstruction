@@ -9,7 +9,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.core.database import Base, get_db
 from app.main import app
-from app.models import Conflict, ConflictArticle, InvestigationJob, PublicationEditionProfile, Source, SourceArticle
+from app.models import Conflict, ConflictArticle, InvestigationJob, PublicationEditionProfile, ResearchTaskAttempt, Source, SourceArticle
 from app.investigation import ProviderError, enqueue_investigation, process_one_job, validate_analysis
 
 
@@ -78,10 +78,13 @@ def test_analysis_output_references_only_known_article_and_institution_ids(inves
         "claims": [{"text": "The council approved a plan.", "article_ids": [7, 999], "evidence_ids": [12, 999], "caveat": "One report", "verification": {"status": "mixed", "rationale": "The official dataset partly conflicts.", "supporting_article_ids": [7, 999], "contradicting_evidence_ids": [12, 999]}}],
         "omissions": ["No impact data is supplied."],
         "perspectives": ["Residents are not directly quoted."],
-        "research_tasks": [{"question": "Find impact data", "institution_names": ["Statistics Sweden", "Invented office"], "why_it_matters": "Quantify impact"}],
+        "research_tasks": [{"question": "Find impact data", "institution_names": ["Statistics Sweden", "Invented office"], "source_type": "official_statistics", "search_terms": ["municipal river plan spending"], "why_it_matters": "Quantify impact"}],
         "uncertainties": ["Long-term effects are unknown."],
         "newsworthiness": {"score": 55, "rationale": "Limited evidence."},
     }, snapshot)
+    assert result["research_tasks"][0]["institution_names"] == ["Statistics Sweden", "Invented office"]
+    assert result["research_tasks"][0]["source_type"] == "official_statistics"
+    assert result["research_tasks"][0]["search_terms"] == ["municipal river plan spending"]
     assert result["claims"][0]["article_ids"] == [7]
     assert result["claims"][0]["evidence_ids"] == [12]
     assert result["claims"][0]["verification"]["status"] == "mixed"
@@ -367,3 +370,44 @@ def test_new_investigation_does_not_overwrite_human_edited_ai_draft(investigatio
         assert second_job.result["generated_article"]["action"] == "not_updated"
         assert "editorial changes" in second_job.result["generated_article"]["reason"]
         assert db.query(StoryRevision).filter_by(story_id=story.id).count() == 2
+
+
+def test_research_task_attempts_record_unconfigured_targets_and_retrieval_outcomes(investigation_client, monkeypatch):
+    from app import institutional_sources
+    calls = []
+    monkeypatch.setattr(institutional_sources, "refresh_institutional_sources", lambda db, conflict_id, profile_id, **kwargs: (
+        calls.append(kwargs) or {
+            "retrieved": 1, "failed": 0, "requested_institutions": kwargs["institution_names"],
+            "unmatched_institutions": ["Unlisted Authority"],
+            "results": [{"institution": "Statistics Sweden", "status": "retrieved", "evidence_id": 41,
+                         "source_url": "https://www.scb.se/official", "content_chars": 900}],
+        }
+    ))
+    conflict_id, profile_id = investigation_client.test_ids
+    queued = investigation_client.post(f"/conflicts/{conflict_id}/investigations?profile_id={profile_id}").json()
+    class TaskProvider:
+        def analyze(self, snapshot):
+            return validate_analysis({
+                "summary": "Official records are needed.", "claims": [], "omissions": [],
+                "perspectives": [], "uncertainties": [],
+                "research_tasks": [{"question": "Which statute governs this approval?",
+                    "institution_names": ["Statistics Sweden", "Unlisted Authority"],
+                    "source_type": "legislation", "search_terms": ["river basin approval statute"],
+                    "why_it_matters": "Establish the legal decision-maker."}],
+                "newsworthiness": {"score": None, "rationale": "Awaiting primary evidence."},
+            }, snapshot)
+    with investigation_client.test_session() as db:
+        job = db.get(InvestigationJob, queued["id"])
+        process_one_job(db, TaskProvider(), job)
+        db.refresh(job)
+        rows = db.query(ResearchTaskAttempt).filter_by(job_id=job.id).order_by(ResearchTaskAttempt.id).all()
+        assert [row.status for row in rows] == ["retrieved", "not_configured"]
+        assert rows[0].evidence_id == 41
+        assert rows[0].source_url == "https://www.scb.se/official"
+        assert rows[0].source_type == "legislation"
+        assert rows[1].institution_name == "Unlisted Authority"
+        assert "not configured" in rows[1].details
+        assert job.result["research_task_attempts"][1]["status"] == "not_configured"
+    response = investigation_client.get(f"/conflicts/{conflict_id}/research/task-runs")
+    assert response.status_code == 200
+    assert len(response.json()) == 2

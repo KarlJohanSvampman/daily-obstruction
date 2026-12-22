@@ -389,3 +389,24 @@ class DailyMediaAttentionSnapshot(Base):
     proposed_development_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+
+class ResearchTaskAttempt(Base):
+    """Auditable outcome of one institution-specific primary-source research task."""
+    __tablename__ = "research_task_attempts"
+    __table_args__ = (UniqueConstraint("job_id", "task_index", "institution_name", name="uq_research_task_attempt_target"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    conflict_id: Mapped[int] = mapped_column(ForeignKey("conflicts.id", ondelete="CASCADE"), nullable=False, index=True)
+    job_id: Mapped[int] = mapped_column(ForeignKey("investigation_jobs.id", ondelete="CASCADE"), nullable=False, index=True)
+    profile_id: Mapped[int | None] = mapped_column(ForeignKey("publication_edition_profiles.id", ondelete="SET NULL"), nullable=True, index=True)
+    task_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    question: Mapped[str] = mapped_column(Text, nullable=False)
+    why_it_matters: Mapped[str | None] = mapped_column(Text)
+    source_type: Mapped[str] = mapped_column(String(40), default="other", nullable=False)
+    search_terms: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
+    institution_name: Mapped[str | None] = mapped_column(String(200))
+    source_url: Mapped[str | None] = mapped_column(String(2048))
+    status: Mapped[str] = mapped_column(String(40), nullable=False)
+    evidence_id: Mapped[int | None] = mapped_column(ForeignKey("research_evidence.id", ondelete="SET NULL"), nullable=True)
+    details: Mapped[str | None] = mapped_column(Text)
+    attempted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)

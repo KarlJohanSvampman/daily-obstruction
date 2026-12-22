@@ -21,7 +21,7 @@ from app.core.database import SessionLocal
 from app.models import (
     AuthorityRelationship, Conflict, ConflictArticle, ConflictParty, ConflictResearchProfile,
     InstitutionalActor, InvestigationJob, NewsworthinessAssessment, PublicationEditionProfile,
-    ResearchEvidence, Source, SourceArticle, Story, StorySource, StoryRevision,
+    ResearchEvidence, ResearchTaskAttempt, Source, SourceArticle, Story, StorySource, StoryRevision,
 )
 
 logger = logging.getLogger("daily_obstruction.investigation")
@@ -311,15 +311,22 @@ def validate_analysis(result: dict, snapshot: dict) -> dict:
             },
         })
     safe_tasks = []
+    valid_source_types = {"legislation", "regulation", "mandate", "appointment", "contract", "procurement", "licensing", "court_decision", "regulator_decision", "official_statistics", "other"}
     for task in tasks[:40]:
-        if not isinstance(task, dict) or not isinstance(task.get("question"), str):
+        if not isinstance(task, dict) or not isinstance(task.get("question"), str) or not task["question"].strip():
             continue
         names = task.get("institution_names", [])
         if not isinstance(names, list):
             names = []
+        terms = task.get("search_terms", [])
+        if not isinstance(terms, list):
+            terms = []
+        source_type = task.get("source_type")
         safe_tasks.append({
-            "question": task["question"][:2000],
-            "institution_names": [name for name in names if name in institutions],
+            "question": task["question"].strip()[:2000],
+            "institution_names": list(dict.fromkeys(name.strip()[:200] for name in names if isinstance(name, str) and name.strip()))[:8],
+            "source_type": source_type if isinstance(source_type, str) and source_type in valid_source_types else "other",
+            "search_terms": list(dict.fromkeys(term.strip()[:200] for term in terms if isinstance(term, str) and term.strip()))[:12],
             "why_it_matters": str(task.get("why_it_matters") or "")[:2000],
         })
     score = (result.get("newsworthiness") or {}).get("score") if isinstance(result.get("newsworthiness"), dict) else None
@@ -631,31 +638,50 @@ def process_one_job(db: Session, provider: InvestigationProvider, job: Investiga
             if isinstance(name, str) and name.strip()
         ))
         research_enrichment = None
+        task_attempts = []
         if job.profile_id is not None and requested_institutions:
-            # Import locally to avoid the institutional_sources -> investigation
-            # router dependency becoming a module-import cycle.
             from app.institutional_sources import refresh_institutional_sources
             try:
-                research_enrichment = refresh_institutional_sources(
-                    db, job.conflict_id, job.profile_id,
-                    institution_names=requested_institutions,
-                )
+                research_enrichment = refresh_institutional_sources(db, job.conflict_id, job.profile_id, institution_names=requested_institutions)
             except Exception as exc:
-                logger.warning(
-                    "Targeted research enrichment failed job_id=%s: %s",
-                    job.id, type(exc).__name__,
-                )
-                research_enrichment = {
-                    "status": "failed",
-                    "reason": f"{type(exc).__name__}: {exc}"[:500],
-                    "requested_institutions": requested_institutions,
-                }
+                logger.warning("Targeted research enrichment failed job_id=%s: %s", job.id, type(exc).__name__)
+                research_enrichment = {"status": "failed", "reason": f"{type(exc).__name__}: {exc}"[:500], "requested_institutions": requested_institutions}
+        elif job.profile_id is None and analysis_result.get("research_tasks"):
+            research_enrichment = {"status": "not_executed", "reason": "No national edition profile is attached; no configured institutional directory is available."}
+        result_by_name = {item.get("institution", "").casefold(): item for item in (research_enrichment or {}).get("results", []) if isinstance(item, dict) and isinstance(item.get("institution"), str)}
+        unmatched = {name.casefold() for name in (research_enrichment or {}).get("unmatched_institutions", []) if isinstance(name, str)}
+        for task_index, task in enumerate(analysis_result.get("research_tasks", [])):
+            names = task.get("institution_names", [])
+            for institution_name in (names or [None]):
+                outcome = result_by_name.get(institution_name.casefold()) if institution_name else None
+                if job.profile_id is None:
+                    outcome_status = "no_edition_profile"
+                elif institution_name is None:
+                    outcome_status = "no_institution_target"
+                elif institution_name.casefold() in unmatched:
+                    outcome_status = "not_configured"
+                elif outcome is None:
+                    outcome_status = "not_executed"
+                else:
+                    outcome_status = outcome.get("status", "not_executed")
+                evidence_id = outcome.get("evidence_id") if outcome else None
+                details = (outcome.get("reason") or outcome.get("status")) if outcome else ("Institution is not configured in this edition's official-source directory." if outcome_status == "not_configured" else "No configured institution target was supplied.")
+                db.add(ResearchTaskAttempt(
+                    conflict_id=job.conflict_id, job_id=job.id, profile_id=job.profile_id,
+                    task_index=task_index, question=task["question"], why_it_matters=task.get("why_it_matters"),
+                    source_type=task.get("source_type", "other"), search_terms=task.get("search_terms", []),
+                    institution_name=institution_name, source_url=outcome.get("source_url") if outcome else None,
+                    status=outcome_status, evidence_id=evidence_id, details=details,
+                ))
+                task_attempts.append({"task_index": task_index, "institution_name": institution_name, "source_type": task.get("source_type", "other"), "status": outcome_status, "evidence_id": evidence_id, "details": details})
+        db.flush()
         generated = _create_generated_story(db, job, analysis_result)
         # Reassign the JSON value rather than mutating it in place so SQLAlchemy
         # reliably persists the generated-article metadata with the job result.
         job.result = {
             **analysis_result,
             "research_enrichment": research_enrichment,
+            "research_task_attempts": task_attempts,
             "generated_article": generated or {
                 "status": "not_created",
                 "reason": "The analysis did not return a substantive draft with at least one traceable supplied source.",
