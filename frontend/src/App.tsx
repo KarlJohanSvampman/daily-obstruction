@@ -376,7 +376,8 @@ function InvestigationAuthorityWorkspace({result}:{result:any}){
   <p className="coverage-note">These are recorded AI findings with source links, not independent verification. “Unknown” and “not established” remain distinct. Human editorial review is required.</p>
  </section>;
 }
-\nfunction InvestigationWorkspace(){
+
+function InvestigationWorkspace(){
   const [conflicts,setConflicts]=useState<ResearchConflict[]>([]);
   const [editions,setEditions]=useState<any[]>([]);
   const [selected,setSelected]=useState<number|''>('');
