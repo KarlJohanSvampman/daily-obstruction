@@ -228,3 +228,79 @@ def test_newsworthiness_assessment_snapshots_agency_evidence_without_changing_sc
     assert result["agency_assessment_ids"] == [agency.json()["id"]]
     assert "announced" in result["rationale"]
     assert "No immediate legal change has occurred." in result["rationale"]
+
+
+
+def test_m44_reassessment_appends_versioned_snapshot_without_mutating_history(authority_client):
+    conflict_id, _, _, evidence_id = authority_client.test_ids
+    original = authority_client.post(f"/conflicts/{conflict_id}/assessments", json={
+        "impact": 2, "scale": 2, "severity": 2, "duration": 2,
+        "proximity": 2, "public_interest": 2, "evidence_quality": 2,
+        "rationale": "The original assessment reflects the initial evidence.",
+    })
+    assert original.status_code == 201
+    original_snapshot = original.json().copy()
+    agency = authority_client.post(f"/conflicts/{conflict_id}/agency-assessments", json={
+        "event_status": "completed", "action": "The regulator issued a binding decision.",
+        "epistemic_status": "established", "research_evidence_id": evidence_id,
+    })
+    assert agency.status_code == 201
+    revised = authority_client.post(f"/conflicts/{conflict_id}/assessments/{original.json()['id']}/reassess", json={
+        "impact": 4, "scale": 3, "severity": 3, "duration": 3,
+        "proximity": 3, "public_interest": 4, "evidence_quality": 4,
+        "rationale": "New primary evidence establishes a materially greater impact.",
+        "methodology_version": "m44-v1",
+        "reassessment_reason": "A binding regulatory decision has since been documented.",
+    })
+    assert revised.status_code == 201
+    result = revised.json()
+    assert result["id"] != original_snapshot["id"]
+    assert result["reassessment_of_id"] == original_snapshot["id"]
+    assert result["methodology_version"] == "m44-v1"
+    assert result["methodology_snapshot"]["weights"]["impact"] == 0.25
+    assert result["reassessment_reason"].startswith("A binding")
+    assert result["agency_assessment_ids"] == [agency.json()["id"]]
+    history = authority_client.get(f"/conflicts/{conflict_id}/research").json()["assessments"]
+    new_row = next(row for row in history if row["id"] == result["id"])
+    old_row = next(row for row in history if row["id"] == original_snapshot["id"])
+    assert old_row["score"] == original_snapshot["score"]
+    assert old_row["methodology_version"] == "m40-v1"
+    assert new_row["comparison_to_parent"]["assessment_id"] == old_row["id"]
+    assert new_row["comparison_to_parent"]["methodology_comparable"] is False
+    assert new_row["comparison_to_parent"]["score_delta"] is None
+    assert new_row["change_from_previous"]["methodology_comparable"] is False
+    assert new_row["change_from_previous"]["score_delta"] is None
+
+
+def test_m44_reassessment_rejects_parent_from_another_conflict(authority_client):
+    conflict_id, other_conflict_id, _, _ = authority_client.test_ids
+    original = authority_client.post(f"/conflicts/{conflict_id}/assessments", json={
+        "impact": 3, "scale": 3, "severity": 3, "duration": 3,
+        "proximity": 3, "public_interest": 3, "evidence_quality": 3,
+        "rationale": "An assessment belongs to the first conflict.",
+    })
+    response = authority_client.post(f"/conflicts/{other_conflict_id}/assessments/{original.json()['id']}/reassess", json={
+        "impact": 3, "scale": 3, "severity": 3, "duration": 3,
+        "proximity": 3, "public_interest": 3, "evidence_quality": 3,
+        "rationale": "This reassessment must not cross conflict boundaries.",
+        "methodology_version": "m44-v1",
+        "reassessment_reason": "Attempt to reuse an unrelated historical assessment.",
+    })
+    assert response.status_code == 404
+
+
+def test_m44_reassessment_rejects_unknown_methodology_version(authority_client):
+    conflict_id, _, _, _ = authority_client.test_ids
+    original = authority_client.post(f"/conflicts/{conflict_id}/assessments", json={
+        "impact": 3, "scale": 3, "severity": 3, "duration": 3,
+        "proximity": 3, "public_interest": 3, "evidence_quality": 3,
+        "rationale": "A historical assessment for version validation.",
+    })
+    response = authority_client.post(f"/conflicts/{conflict_id}/assessments/{original.json()['id']}/reassess", json={
+        "impact": 3, "scale": 3, "severity": 3, "duration": 3,
+        "proximity": 3, "public_interest": 3, "evidence_quality": 3,
+        "rationale": "This must reject an unregistered methodology.",
+        "methodology_version": "invented-v99",
+        "reassessment_reason": "Testing methodology registry validation.",
+    })
+    assert response.status_code == 422

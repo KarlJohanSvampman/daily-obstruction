@@ -285,6 +285,9 @@ class NewsworthinessAssessment(Base):
     rationale: Mapped[str] = mapped_column(Text, nullable=False)
     methodology_version: Mapped[str] = mapped_column(String(40), default="m40-v1", nullable=False)
     agency_assessment_ids: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
+    methodology_snapshot: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
+    reassessment_of_id: Mapped[int | None] = mapped_column(ForeignKey("newsworthiness_assessments.id", ondelete="SET NULL"), nullable=True, index=True)
+    reassessment_reason: Mapped[str | None] = mapped_column(Text)
     assessed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
 
