@@ -174,6 +174,11 @@ class AssessmentCreate(BaseModel):
     rationale: str = Field(min_length=10, max_length=12000)
 
 
+class AssessmentReassessmentCreate(AssessmentCreate):
+    methodology_version: str = Field(default="m44-v1", min_length=3, max_length=40)
+    reassessment_reason: str = Field(min_length=10, max_length=5000)
+
+
 NEWSWORTHINESS_METHODOLOGY_VERSION = "m40-v1"
 
 
@@ -191,32 +196,71 @@ _ASSESSMENT_WEIGHTS = {
     "duration": 0.10, "proximity": 0.10, "public_interest": 0.20,
 }
 
+METHODOLOGY_VERSIONS = {
+    "m40-v1": "Original weighted newsworthiness rubric; evidence quality is confidence only.",
+    "m44-v1": "Versioned reassessment workflow using the same published weighted rubric; historical snapshots remain immutable.",
+}
+
+
+def methodology_snapshot(version: str) -> dict:
+    if version not in METHODOLOGY_VERSIONS:
+        raise HTTPException(422, "Unknown newsworthiness methodology version")
+    return {
+        "version": version,
+        "description": METHODOLOGY_VERSIONS[version],
+        "weights": dict(_ASSESSMENT_WEIGHTS),
+        "dimension_scale": {"minimum": 1, "maximum": 5},
+        "score_scale": {"minimum": 0, "maximum": 100},
+        "evidence_quality_role": "confidence_only_not_part_of_score",
+    }
+
 
 def build_assessment_history(items: list[NewsworthinessAssessment]) -> list[dict]:
-    """Explain each immutable score and compare it with the prior snapshot."""
+    """Explain immutable score snapshots and compare only like-for-like methodologies."""
     ordered = sorted(items, key=lambda item: (item.assessed_at, item.id))
+    by_id = {item.id: item for item in ordered}
     output = []
     previous = None
     for item in ordered:
         row = _assessment_out(item)
+        snapshot = getattr(item, "methodology_snapshot", None) or methodology_snapshot(
+            getattr(item, "methodology_version", NEWSWORTHINESS_METHODOLOGY_VERSION)
+        )
+        weights = snapshot.get("weights", _ASSESSMENT_WEIGHTS)
         row["score_components"] = {
-            key: {
-                "value": getattr(item, key),
-                "weight": weight,
-                "contribution": round((getattr(item, key) - 1) * 25 * weight, 2),
-            }
-            for key, weight in _ASSESSMENT_WEIGHTS.items()
+            key: {"value": getattr(item, key), "weight": weight,
+                  "contribution": round((getattr(item, key) - 1) * 25 * weight, 2)}
+            for key, weight in weights.items()
         }
+        row["methodology_snapshot"] = snapshot
+        parent_id = getattr(item, "reassessment_of_id", None)
+        parent = by_id.get(parent_id)
+        if parent is not None:
+            parent_snapshot = getattr(parent, "methodology_snapshot", None) or methodology_snapshot(
+                getattr(parent, "methodology_version", NEWSWORTHINESS_METHODOLOGY_VERSION)
+            )
+            comparable = (getattr(item, "methodology_version", None) == getattr(parent, "methodology_version", None)
+                          and snapshot == parent_snapshot)
+            row["comparison_to_parent"] = {
+                "assessment_id": parent.id, "methodology_comparable": comparable,
+                "score_delta": round(item.score - parent.score, 1) if comparable else None,
+            }
+        else:
+            row["comparison_to_parent"] = None
         if previous is None:
             row["change_from_previous"] = None
         else:
+            previous_snapshot = getattr(previous, "methodology_snapshot", None) or methodology_snapshot(
+                getattr(previous, "methodology_version", NEWSWORTHINESS_METHODOLOGY_VERSION)
+            )
+            comparable = (getattr(item, "methodology_version", None) == getattr(previous, "methodology_version", None)
+                          and snapshot == previous_snapshot)
             row["change_from_previous"] = {
-                "score_delta": round(item.score - previous.score, 1),
+                "methodology_comparable": comparable,
+                "score_delta": round(item.score - previous.score, 1) if comparable else None,
                 "confidence_delta": item.evidence_quality - previous.evidence_quality,
-                "component_deltas": {
-                    key: getattr(item, key) - getattr(previous, key)
-                    for key in _ASSESSMENT_WEIGHTS
-                },
+                "component_deltas": ({key: getattr(item, key) - getattr(previous, key) for key in weights}
+                                     if comparable else None),
             }
         output.append(row)
         previous = item
@@ -260,7 +304,9 @@ def _evidence_out(item: ResearchEvidence) -> dict:
 def _assessment_out(item: NewsworthinessAssessment) -> dict:
     return {key: getattr(item, key, None) for key in (
         "id", "conflict_id", "impact", "scale", "severity", "duration",
-        "proximity", "public_interest", "evidence_quality", "score", "rationale", "methodology_version", "agency_assessment_ids", "assessed_at"
+        "proximity", "public_interest", "evidence_quality", "score", "rationale",
+        "methodology_version", "agency_assessment_ids", "methodology_snapshot",
+        "reassessment_of_id", "reassessment_reason", "assessed_at"
     )}
 
 
@@ -372,8 +418,36 @@ def add_assessment(conflict_id: int, payload: AssessmentCreate, db: Session = De
     item = NewsworthinessAssessment(
         conflict_id=conflict_id, score=score, rationale=rationale,
         methodology_version=NEWSWORTHINESS_METHODOLOGY_VERSION,
+        methodology_snapshot=methodology_snapshot(NEWSWORTHINESS_METHODOLOGY_VERSION),
         agency_assessment_ids=[row.id for row in agency_rows],
         **payload.model_dump(exclude={"rationale"}),
+    )
+    db.add(item)
+    db.commit()
+    db.refresh(item)
+    return _assessment_out(item)
+
+
+@router.post("/{conflict_id}/assessments/{assessment_id}/reassess", status_code=status.HTTP_201_CREATED)
+def reassess_newsworthiness(conflict_id: int, assessment_id: int, payload: AssessmentReassessmentCreate, db: Session = Depends(get_db)):
+    """Append a new immutable assessment linked to an earlier snapshot."""
+    _require_conflict(db, conflict_id)
+    previous = db.scalar(select(NewsworthinessAssessment).where(
+        NewsworthinessAssessment.id == assessment_id,
+        NewsworthinessAssessment.conflict_id == conflict_id,
+    ))
+    if previous is None:
+        raise HTTPException(404, "Historical assessment not found for this conflict")
+    snapshot = methodology_snapshot(payload.methodology_version)
+    agency_rows = db.scalars(select(AgencyConsequenceAssessment).where(
+        AgencyConsequenceAssessment.conflict_id == conflict_id
+    ).order_by(AgencyConsequenceAssessment.recorded_at, AgencyConsequenceAssessment.id)).all()
+    item = NewsworthinessAssessment(
+        conflict_id=conflict_id, score=calculate_newsworthiness_score(payload),
+        rationale=payload.rationale, methodology_version=payload.methodology_version,
+        methodology_snapshot=snapshot, agency_assessment_ids=[row.id for row in agency_rows],
+        reassessment_of_id=previous.id, reassessment_reason=payload.reassessment_reason,
+        **payload.model_dump(exclude={"rationale", "methodology_version", "reassessment_reason"}),
     )
     db.add(item)
     db.commit()
