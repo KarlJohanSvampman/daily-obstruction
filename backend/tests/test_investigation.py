@@ -428,3 +428,105 @@ def test_research_task_attempts_record_unconfigured_targets_and_retrieval_outcom
     response = investigation_client.get(f"/conflicts/{conflict_id}/research/task-runs")
     assert response.status_code == 200
     assert len(response.json()) == 2
+
+
+
+@pytest.mark.parametrize(
+    ("action_status", "research_completeness"),
+    [
+        ("proposed", "partial"),
+        ("announced", "partial"),
+        ("initiated", "sufficient_for_initial_assessment"),
+        ("completed", "sufficient_for_initial_assessment"),
+        ("unknown", "insufficient"),
+    ],
+)
+def test_m43_action_status_and_research_completeness_remain_independent(
+    investigation_client, action_status, research_completeness
+):
+    snapshot = {
+        "articles": [{"id": 7, "title": "Public statement", "url": "https://example.test/a", "publisher": "Example"}],
+        "existing_evidence": [{"id": 12, "source_title": "Primary record", "source_url": "https://example.test/e", "publisher": "Official source"}],
+        "edition": {"institution_sources": []},
+        "existing_authority_map": {"actors": [], "relationships": []},
+    }
+    result = validate_analysis({
+        "claims": [], "research_tasks": [],
+        "editorial_relevance": {
+            "action_status": action_status,
+            "research_completeness": research_completeness,
+            "confidence": 0.6,
+        },
+        "authority_investigation": {
+            "actors": [], "relationships": [],
+            "open_questions": ["Has a binding decision actually been made?"],
+            "research_gaps": ["The signed decision record has not been retrieved."],
+        },
+    }, snapshot)
+    assert result["editorial_relevance"]["action_status"] == action_status
+    assert result["editorial_relevance"]["research_completeness"] == research_completeness
+    assert result["authority_investigation"]["relationships"] == []
+    assert result["authority_investigation"]["open_questions"] == ["Has a binding decision actually been made?"]
+    assert result["authority_investigation"]["research_gaps"] == ["The signed decision record has not been retrieved."]
+
+
+def test_m43_authority_relationship_types_do_not_collapse_into_control_or_ownership(investigation_client):
+    snapshot = {
+        "articles": [{"id": 7, "title": "Coverage", "url": "https://example.test/a", "publisher": "Example"}],
+        "existing_evidence": [{"id": 12, "source_title": "Regulation", "source_url": "https://example.test/e", "publisher": "Regulator"}],
+        "edition": {"institution_sources": []},
+        "existing_authority_map": {"actors": [], "relationships": []},
+    }
+    actors = [
+        {"name": "Minister", "actor_type": "person"},
+        {"name": "Private Company", "actor_type": "company"},
+        {"name": "Regulator", "actor_type": "regulator"},
+        {"name": "Political Adviser", "actor_type": "person"},
+        {"name": "Public Board", "actor_type": "public_institution"},
+        {"name": "Candidate", "actor_type": "person"},
+    ]
+    relationships = [
+        {"source_actor": "Minister", "target_actor": "Private Company", "relationship_type": "recommends", "status": "claimed", "description": "A recommendation was reportedly made.", "article_ids": [7, 999]},
+        {"source_actor": "Regulator", "target_actor": "Private Company", "relationship_type": "regulates", "status": "established", "description": "The regulator administers the relevant rule.", "legal_basis": "Regulation section 4.", "evidence_ids": [12]},
+        {"source_actor": "Political Adviser", "target_actor": "Private Company", "relationship_type": "influences", "status": "claimed", "description": "Informal influence is alleged."},
+        {"source_actor": "Public Board", "target_actor": "Candidate", "relationship_type": "appoints", "status": "established", "description": "The board makes the statutory appointment."},
+    ]
+    result = validate_analysis({
+        "claims": [], "research_tasks": [],
+        "authority_investigation": {"actors": actors, "relationships": relationships},
+    }, snapshot)
+    rows = {(row["source_actor"], row["target_actor"]): row for row in result["authority_investigation"]["relationships"]}
+    assert rows[("Minister", "Private Company")]["relationship_type"] == "recommends"
+    assert rows[("Minister", "Private Company")]["status"] == "claimed"
+    assert rows[("Minister", "Private Company")]["article_ids"] == [7]
+    assert rows[("Regulator", "Private Company")]["relationship_type"] == "regulates"
+    assert rows[("Regulator", "Private Company")]["status"] == "established"
+    assert rows[("Regulator", "Private Company")]["evidence_ids"] == [12]
+    assert rows[("Political Adviser", "Private Company")]["relationship_type"] == "influences"
+    assert rows[("Political Adviser", "Private Company")]["status"] == "claimed"
+    assert rows[("Public Board", "Candidate")]["relationship_type"] == "appoints"
+    assert rows[("Public Board", "Candidate")]["status"] == "established"
+    assert not any(row["relationship_type"] == "owns" for row in rows.values())
+
+
+def test_m43_unknown_and_not_established_are_preserved_and_unlinked_actors_are_dropped(investigation_client):
+    snapshot = {
+        "articles": [{"id": 7, "title": "Report", "url": "https://example.test/a", "publisher": "Example"}],
+        "existing_evidence": [],
+        "edition": {"institution_sources": []},
+        "existing_authority_map": {"actors": [], "relationships": []},
+    }
+    result = validate_analysis({
+        "claims": [], "research_tasks": [],
+        "authority_investigation": {
+            "actors": [{"name": "Regulator"}, {"name": "Company"}],
+            "relationships": [
+                {"source_actor": "Regulator", "target_actor": "Company", "relationship_type": "regulates", "status": "not_established", "description": "The reviewed material does not establish a regulatory relationship."},
+                {"source_actor": "Regulator", "target_actor": "Company", "relationship_type": "regulates", "status": "unknown", "description": "The applicable jurisdiction has not yet been researched."},
+                {"source_actor": "Unlisted Actor", "target_actor": "Company", "relationship_type": "owns", "status": "established"},
+            ],
+        },
+    }, snapshot)
+    rows = result["authority_investigation"]["relationships"]
+    assert [row["status"] for row in rows] == ["not_established", "unknown"]
+    assert all(row["source_actor"] == "Regulator" for row in rows)
