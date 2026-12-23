@@ -108,11 +108,14 @@ class OpenAICompatibleProvider:
             "based on factual_support, perspective_coverage, context, source_independence, specificity and transparency. "
             "Explain each dimension using only supplied material; do not reward raw article volume or treat publisher count as proof of independence. "
             "Conduct an explicit institutional authority investigation. Identify relevant actors, formal decision owners, responsible institutions, practical agents and material unknowns. Distinguish legal authority, responsibility, jurisdiction, operational control, ownership, regulation, funding, contractual power, recommendation, influence and public statements. For every claimed relationship state its direction, type, epistemic status (established, claimed, disputed, not_established, unknown), legal or procedural basis, jurisdiction, scope, limitations, time period and confidence. Establish what action or decision actually occurred and what changed; do not infer authority from association, titles, proximity or rhetoric. A recommendation is not an appointment; an announced intention is not a completed decision. Test specific government levers over private actors rather than assuming control or independence. Prefer supplied primary-source evidence; the institution directory is only a lead list. If no relevant power is demonstrated, distinguish a documented finding from insufficient research. Unknown is not the same as not established. Return authority_investigation with actors [{name, actor_type, role, jurisdiction, existing_actor_id, article_ids, evidence_ids, caveat}] and relationships [{source_actor, target_actor, relationship_type, status, description, legal_basis, jurisdiction, scope, limitations, confidence, valid_from, valid_to, article_ids, evidence_ids, caveat}], decision_owner, responsible_actors, practical_agents, actual_action, consequences, open_questions and research_gaps. Actor names must be consistent across relationships. Cite only supplied article/evidence IDs. Do not invent institutional records or imply research was performed when the source content is absent. " +
+            "Apply an explicit editorial relevance test before drafting: identify the reported narrative, the underlying event or change, the actual action status (proposed, announced, initiated, completed, blocked, reversed, ongoing, or unknown), the actor responsible, the concrete mechanism connecting that action to consequences, who is affected, and what materially changed. Separate formal authority, responsibility, practical agency and informal influence. Do not treat a public statement as a decision or an announced intention as a completed action. Explain what is missing from existing coverage and why each omission changes reader understanding. If no consequential mechanism is demonstrated, state that carefully with the evidence basis and confidence; do not convert insufficient research into a negative finding. " +
             "Also produce an actual substantive first-draft article in article_draft with headline, dek, editorial_angle, body_markdown, "
             "source_article_ids and research_evidence_ids. Explain what happened, why it matters, competing interests, what is known, "
             "what is disputed, missing context and uncertainties. Use only supplied facts and references. Do not invent quotations, "
             "statistics, events or sources. Attribute claims, distinguish fact from allegation and analysis, and disclose evidence gaps. "
             "Only include source IDs actually used in the draft. If material is too thin, explain its limits rather than filling gaps with guesses. "
+            "Return editorial_relevance as {reported_narrative, underlying_event, action_status, responsible_actor, consequence_mechanism, affected_parties, what_changed, coverage_gaps, public_relevance, research_completeness, confidence, unresolved_questions}. " +
+            "research_completeness must be sufficient_for_initial_assessment, partial or insufficient. action_status must be proposed, announced, initiated, completed, blocked, reversed, ongoing or unknown. " +
             "Return one JSON object with keys: summary, claims, omissions, perspectives, research_tasks, uncertainties, newsworthiness, "
             "information_quality, authority_investigation, article_draft. claims is an array of objects {text, article_ids, evidence_ids, caveat, verification}. verification is {status, rationale, supporting_article_ids, contradicting_article_ids, supporting_evidence_ids, contradicting_evidence_ids}; status must be supported, contradicted, mixed, or insufficient. Assess the supplied material only: supported means the cited material directly supports the claim, contradicted means supplied material directly conflicts, mixed means material supports and conflicts, and insufficient means the supplied material cannot establish it. Do not treat a publisher repeating a claim as independent verification. Cite only supplied IDs; explain source limitations and distinguish direct evidence from an article merely reporting an assertion. "
             "omissions and perspectives are arrays of strings; research_tasks is an array of "
@@ -362,6 +365,23 @@ def validate_analysis(result: dict, snapshot: dict) -> dict:
             "research_evidence_ids": safe_research_ids,
             "has_traceable_sources": bool(safe_article_ids or safe_research_ids),
         }
+    raw_relevance = result.get("editorial_relevance") if isinstance(result.get("editorial_relevance"), dict) else {}
+    action_statuses = {"proposed", "announced", "initiated", "completed", "blocked", "reversed", "ongoing", "unknown"}
+    action_status = raw_relevance.get("action_status")
+    editorial_relevance = {
+        "reported_narrative": str(raw_relevance.get("reported_narrative") or "")[:3000],
+        "underlying_event": str(raw_relevance.get("underlying_event") or "")[:3000],
+        "action_status": action_status if isinstance(action_status, str) and action_status in action_statuses else "unknown",
+        "responsible_actor": str(raw_relevance.get("responsible_actor") or "")[:500],
+        "consequence_mechanism": str(raw_relevance.get("consequence_mechanism") or "")[:4000],
+        "affected_parties": [str(x)[:500] for x in raw_relevance.get("affected_parties", [])[:30]] if isinstance(raw_relevance.get("affected_parties"), list) else [],
+        "what_changed": str(raw_relevance.get("what_changed") or "")[:4000],
+        "coverage_gaps": [str(x)[:2000] for x in raw_relevance.get("coverage_gaps", [])[:40]] if isinstance(raw_relevance.get("coverage_gaps"), list) else [],
+        "public_relevance": str(raw_relevance.get("public_relevance") or "")[:4000],
+        "research_completeness": raw_relevance.get("research_completeness") if isinstance(raw_relevance.get("research_completeness"), str) and raw_relevance.get("research_completeness") in {"sufficient_for_initial_assessment", "partial", "insufficient"} else "insufficient",
+        "confidence": max(0.0, min(1.0, float(raw_relevance["confidence"]))) if isinstance(raw_relevance.get("confidence"), (int, float)) and not isinstance(raw_relevance.get("confidence"), bool) else None,
+        "unresolved_questions": [str(x)[:2000] for x in raw_relevance.get("unresolved_questions", [])[:40]] if isinstance(raw_relevance.get("unresolved_questions"), list) else [],
+    }
     return {
         "summary": str(result.get("summary") or "")[:6000],
         "claims": safe_claims,
@@ -381,6 +401,7 @@ def validate_analysis(result: dict, snapshot: dict) -> dict:
             "caveat": "Measures the informativeness of supplied reporting and evidence, not the truth of every claim or the importance of the underlying event.",
         },
         "authority_investigation": authority_investigation,
+        "editorial_relevance": editorial_relevance,
         "article_draft": safe_article_draft,
         "source_index": [
             {"article_id": item["id"], "title": item["title"], "url": item["url"], "publisher": item["publisher"]}

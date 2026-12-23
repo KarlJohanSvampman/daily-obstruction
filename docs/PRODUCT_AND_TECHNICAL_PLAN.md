@@ -143,3 +143,12 @@ M39 stores source-linked assessments of actions and consequences as immutable re
 
 ### M40 scope boundary
 M40 snapshots methodology version `m40-v1` and the exact agency/consequence assessment IDs considered by each new newsworthiness assessment. Their event status, epistemic status, action, practical consequences and uncertainty inform the assessment rationale. The existing weighted score formula is unchanged; authority evidence does not mechanically increase or reduce a score. Information quality and media attention remain separate. Existing historical assessments are not rewritten.
+
+
+## M41 — Missing context and editorial relevance
+
+The investigation output now carries a distinct editorial-relevance assessment alongside the article draft. It records the reported narrative, underlying event, action status, responsible actor, consequence mechanism, affected parties, what materially changed, coverage gaps, public relevance, research completeness, confidence and unresolved questions.
+
+Action status is constrained to proposed, announced, initiated, completed, blocked, reversed, ongoing or unknown. Unknown is the safe fallback; incomplete research must not be presented as proof that no consequential mechanism exists. The assessment does not replace the separate newsworthiness score, information-quality assessment or media-attention measures.
+
+The generated article should use these findings to explain what happened, who can act, how consequences arise, what coverage omits and what remains unresolved. It must preserve attribution and source provenance, distinguish a statement or intention from an actual decision, and remain a draft requiring human editorial review. This milestone adds structured editorial reasoning to investigation results; it does not claim that every field is independently verified.
