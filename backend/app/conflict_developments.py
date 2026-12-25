@@ -105,15 +105,16 @@ def extract_conflict_developments(
             .join(Source, Source.id == SourceArticle.source_id)
             .where(
                 ConflictArticle.conflict_id == conflict.id,
-                or_(
-                    ~SourceArticle.id.in_(
+                (
+                    SourceArticle.id.in_(
+                        (include_article_ids_by_conflict or {}).get(conflict.id, set()) or {-1}
+                    )
+                    if include_article_ids_by_conflict is not None
+                    else ~SourceArticle.id.in_(
                         select(DevelopmentArticle.article_id)
                         .join(ConflictDevelopment, ConflictDevelopment.id == DevelopmentArticle.development_id)
                         .where(ConflictDevelopment.conflict_id == conflict.id)
-                    ),
-                    SourceArticle.id.in_(
-                        (include_article_ids_by_conflict or {}).get(conflict.id, set()) or {-1}
-                    ),
+                    )
                 ),
             )
             .order_by(SourceArticle.published_at.desc().nullslast(), SourceArticle.id.desc())
