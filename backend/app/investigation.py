@@ -114,10 +114,12 @@ class OpenAICompatibleProvider:
             "what is disputed, missing context and uncertainties. Use only supplied facts and references. Do not invent quotations, "
             "statistics, events or sources. Attribute claims, distinguish fact from allegation and analysis, and disclose evidence gaps. "
             "Only include source IDs actually used in the draft. If material is too thin, explain its limits rather than filling gaps with guesses. "
+            "Also perform a structured editorial self-review of the article_draft against only the supplied investigation snapshot. Return article_evaluation with dimensions factual_grounding, source_traceability, attribution, context, perspective_coverage, authority_and_consequences, uncertainty_handling, proportionality_and_relevance, readability. Each dimension is {score: integer 1-5, rationale: string, article_ids: integer[], research_evidence_ids: integer[]}. Scores must reflect the draft and available evidence, not confidence in the model; a low score means a concrete weakness and a high score needs a reason. Cite only supplied source IDs actually relevant to the dimension. Also return issues [{severity: critical|major|minor, category, description, article_ids, research_evidence_ids}] and improvement_priorities [string]. Do not invent references. This is a model self-review, not independent fact verification, legal review or editorial approval. Never state or imply that a score makes the draft publishable or that missing evidence proves a claim false. "
+
             "Return editorial_relevance as {reported_narrative, underlying_event, action_status, responsible_actor, consequence_mechanism, affected_parties, what_changed, coverage_gaps, public_relevance, research_completeness, confidence, unresolved_questions}. " +
             "research_completeness must be sufficient_for_initial_assessment, partial or insufficient. action_status must be proposed, announced, initiated, completed, blocked, reversed, ongoing or unknown. " +
             "Return one JSON object with keys: summary, claims, omissions, perspectives, research_tasks, uncertainties, newsworthiness, "
-            "information_quality, authority_investigation, article_draft. claims is an array of objects {text, article_ids, evidence_ids, caveat, verification}. verification is {status, rationale, supporting_article_ids, contradicting_article_ids, supporting_evidence_ids, contradicting_evidence_ids}; status must be supported, contradicted, mixed, or insufficient. Assess the supplied material only: supported means the cited material directly supports the claim, contradicted means supplied material directly conflicts, mixed means material supports and conflicts, and insufficient means the supplied material cannot establish it. Do not treat a publisher repeating a claim as independent verification. Cite only supplied IDs; explain source limitations and distinguish direct evidence from an article merely reporting an assertion. "
+            "information_quality, authority_investigation, article_draft, article_evaluation. claims is an array of objects {text, article_ids, evidence_ids, caveat, verification}. verification is {status, rationale, supporting_article_ids, contradicting_article_ids, supporting_evidence_ids, contradicting_evidence_ids}; status must be supported, contradicted, mixed, or insufficient. Assess the supplied material only: supported means the cited material directly supports the claim, contradicted means supplied material directly conflicts, mixed means material supports and conflicts, and insufficient means the supplied material cannot establish it. Do not treat a publisher repeating a claim as independent verification. Cite only supplied IDs; explain source limitations and distinguish direct evidence from an article merely reporting an assertion. "
             "omissions and perspectives are arrays of strings; research_tasks is an array of "
             "{question, institution_names, source_type, search_terms, why_it_matters}. Use institution_names for relevant institutions; name plausible missing institutions too so the system can record that they are not configured. source_type must be one of legislation, regulation, mandate, appointment, contract, procurement, licensing, court_decision, regulator_decision, official_statistics or other. search_terms are concise subject-specific terms, never URLs. Prioritize a specific primary record over generic background. uncertainties are arrays of strings; "
             "newsworthiness is {score, rationale}. Score may be null or 0-100 and must explain its basis."
@@ -365,6 +367,62 @@ def validate_analysis(result: dict, snapshot: dict) -> dict:
             "research_evidence_ids": safe_research_ids,
             "has_traceable_sources": bool(safe_article_ids or safe_research_ids),
         }
+    # M45: validate the model's editorial self-review and constrain its provenance.
+    evaluation_dimensions = (
+        "factual_grounding", "source_traceability", "attribution", "context",
+        "perspective_coverage", "authority_and_consequences", "uncertainty_handling",
+        "proportionality_and_relevance", "readability",
+    )
+    raw_evaluation = result.get("article_evaluation") if isinstance(result.get("article_evaluation"), dict) else {}
+    raw_dimension_values = raw_evaluation.get("dimensions") if isinstance(raw_evaluation.get("dimensions"), dict) else {}
+    evaluation_rows = {}
+    complete_evaluation = bool(raw_evaluation)
+    for dimension in evaluation_dimensions:
+        raw_dimension = raw_dimension_values.get(dimension) if isinstance(raw_dimension_values.get(dimension), dict) else {}
+        value, rationale = raw_dimension.get("score"), raw_dimension.get("rationale")
+        valid_score = isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= 5
+        valid_rationale = isinstance(rationale, str) and bool(rationale.strip())
+        if not valid_score or not valid_rationale:
+            complete_evaluation = False
+        raw_articles, raw_evidence = raw_dimension.get("article_ids", []), raw_dimension.get("research_evidence_ids", [])
+        evaluation_rows[dimension] = {
+            "score": value if valid_score and valid_rationale else None,
+            "rationale": rationale.strip()[:3000] if valid_rationale else "",
+            "article_ids": list(dict.fromkeys(x for x in raw_articles if isinstance(x, int) and not isinstance(x, bool) and x in safe_article_ids)) if isinstance(raw_articles, list) else [],
+            "research_evidence_ids": list(dict.fromkeys(x for x in raw_evidence if isinstance(x, int) and not isinstance(x, bool) and x in safe_research_ids)) if isinstance(raw_evidence, list) else [],
+        }
+    raw_issues = raw_evaluation.get("issues", [])
+    evaluation_issues = []
+    for issue in raw_issues[:40] if isinstance(raw_issues, list) else []:
+        if not isinstance(issue, dict) or not isinstance(issue.get("description"), str) or not issue["description"].strip():
+            continue
+        severity = issue.get("severity")
+        raw_a, raw_e = issue.get("article_ids", []), issue.get("research_evidence_ids", [])
+        evaluation_issues.append({
+            "severity": severity if severity in {"critical", "major", "minor"} else "minor",
+            "category": str(issue.get("category") or "general")[:100],
+            "description": issue["description"].strip()[:3000],
+            "article_ids": list(dict.fromkeys(x for x in raw_a if isinstance(x, int) and not isinstance(x, bool) and x in safe_article_ids)) if isinstance(raw_a, list) else [],
+            "research_evidence_ids": list(dict.fromkeys(x for x in raw_e if isinstance(x, int) and not isinstance(x, bool) and x in safe_research_ids)) if isinstance(raw_e, list) else [],
+        })
+    raw_priorities = raw_evaluation.get("improvement_priorities", [])
+    improvement_priorities = [x.strip()[:2000] for x in raw_priorities if isinstance(x, str) and x.strip()][:20] if isinstance(raw_priorities, list) else []
+    scores = [row["score"] for row in evaluation_rows.values()]
+    complete_evaluation = complete_evaluation and all(x is not None for x in scores) and safe_article_draft is not None
+    evaluation_score = round(sum(scores) / len(scores), 2) if complete_evaluation else None
+    if not raw_evaluation:
+        evaluation_status, review_signal = "not_provided", "human_review_required"
+    elif not complete_evaluation:
+        evaluation_status, review_signal = "incomplete", "assessment_incomplete"
+    else:
+        evaluation_status = "complete"
+        review_signal = "needs_attention" if any(row["score"] <= 2 for row in evaluation_rows.values()) or any(x["severity"] == "critical" for x in evaluation_issues) else "human_review_required"
+    article_evaluation = {
+        "status": evaluation_status, "review_signal": review_signal,
+        "overall_score": evaluation_score, "dimensions": evaluation_rows,
+        "issues": evaluation_issues, "improvement_priorities": improvement_priorities,
+        "caveat": "AI-generated self-review of the draft against the supplied snapshot. It is not independent verification, legal review, a truth score or editorial approval.",
+    }
     raw_relevance = result.get("editorial_relevance") if isinstance(result.get("editorial_relevance"), dict) else {}
     action_statuses = {"proposed", "announced", "initiated", "completed", "blocked", "reversed", "ongoing", "unknown"}
     action_status = raw_relevance.get("action_status")
@@ -403,6 +461,7 @@ def validate_analysis(result: dict, snapshot: dict) -> dict:
         "authority_investigation": authority_investigation,
         "editorial_relevance": editorial_relevance,
         "article_draft": safe_article_draft,
+        "article_evaluation": article_evaluation,
         "source_index": [
             {"article_id": item["id"], "title": item["title"], "url": item["url"], "publisher": item["publisher"]}
             for item in snapshot.get("articles", [])

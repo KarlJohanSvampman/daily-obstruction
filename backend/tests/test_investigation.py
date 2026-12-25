@@ -530,3 +530,72 @@ def test_m43_unknown_and_not_established_are_preserved_and_unlinked_actors_are_d
     rows = result["authority_investigation"]["relationships"]
     assert [row["status"] for row in rows] == ["not_established", "unknown"]
     assert all(row["source_actor"] == "Regulator" for row in rows)
+
+
+def test_m45_editorial_self_review_is_complete_scored_and_source_scoped(investigation_client):
+    snapshot = {"articles": [{"id": 7, "title": "Original report", "url": "https://example.test/a", "publisher": "Example"}],
+                "existing_evidence": [{"id": 12, "source_title": "Official statistics", "source_url": "https://example.test/data", "publisher": "Statistics Office"}],
+                "edition": {"institution_sources": []}}
+    names = ("factual_grounding", "source_traceability", "attribution", "context", "perspective_coverage",
+             "authority_and_consequences", "uncertainty_handling", "proportionality_and_relevance", "readability")
+    dimensions = {name: {"score": 4, "rationale": "A reasoned editorial assessment.", "article_ids": [7, 999],
+                         "research_evidence_ids": [12, 999]} for name in names}
+    result = validate_analysis({
+        "claims": [], "research_tasks": [],
+        "article_draft": {"headline": "A sourced account of the river decision", "body_markdown": "The council approved a plan. " * 8,
+                          "source_article_ids": [7], "research_evidence_ids": [12]},
+        "article_evaluation": {"dimensions": dimensions, "issues": [{
+            "severity": "major", "category": "missing_context", "description": "The draft needs the original impact assessment.",
+            "article_ids": [7, 999], "research_evidence_ids": [12, 999],
+        }], "improvement_priorities": ["Retrieve the underlying impact assessment."]},
+    }, snapshot)
+    review = result["article_evaluation"]
+    assert review["status"] == "complete"
+    assert review["review_signal"] == "human_review_required"
+    assert review["overall_score"] == 4.0
+    assert review["dimensions"]["factual_grounding"]["article_ids"] == [7]
+    assert review["dimensions"]["factual_grounding"]["research_evidence_ids"] == [12]
+    assert review["issues"][0]["article_ids"] == [7]
+    assert review["issues"][0]["research_evidence_ids"] == [12]
+    assert "not independent verification" in review["caveat"]
+
+
+def test_m45_low_scores_and_critical_issues_raise_attention_without_approval(investigation_client):
+    snapshot = {"articles": [{"id": 7, "title": "Report", "url": "https://example.test/a", "publisher": "Example"}],
+                "existing_evidence": [], "edition": {"institution_sources": []}}
+    names = ("factual_grounding", "source_traceability", "attribution", "context", "perspective_coverage",
+             "authority_and_consequences", "uncertainty_handling", "proportionality_and_relevance", "readability")
+    result = validate_analysis({
+        "claims": [], "research_tasks": [],
+        "article_draft": {"headline": "A report with serious unresolved questions", "body_markdown": "The available report does not establish consequences. " * 5,
+                          "source_article_ids": [7]},
+        "article_evaluation": {"dimensions": {
+            name: {"score": 2 if name == "factual_grounding" else 4, "rationale": "A specific editorial reason."} for name in names
+        }, "issues": [{"severity": "critical", "category": "unsupported_claim", "description": "A central claim lacks support."}]},
+    }, snapshot)
+    review = result["article_evaluation"]
+    assert review["status"] == "complete"
+    assert review["review_signal"] == "needs_attention"
+    assert review["overall_score"] is not None
+    assert review["issues"][0]["severity"] == "critical"
+    assert "editorial approval" in review["caveat"]
+
+
+def test_m45_incomplete_or_unprovided_evaluation_never_receives_a_score(investigation_client):
+    snapshot = {"articles": [{"id": 7, "title": "Report", "url": "https://example.test/a", "publisher": "Example"}],
+                "existing_evidence": [], "edition": {"institution_sources": []}}
+    draft = {"headline": "A short sourced article title", "body_markdown": "Draft text. " * 15, "source_article_ids": [7]}
+    missing = validate_analysis({"claims": [], "research_tasks": [], "article_draft": draft}, snapshot)
+    assert missing["article_evaluation"]["status"] == "not_provided"
+    assert missing["article_evaluation"]["overall_score"] is None
+    names = ("factual_grounding", "source_traceability", "attribution", "context", "perspective_coverage",
+             "authority_and_consequences", "uncertainty_handling", "proportionality_and_relevance", "readability")
+    malformed = validate_analysis({
+        "claims": [], "research_tasks": [], "article_draft": draft,
+        "article_evaluation": {"dimensions": {
+            name: {"score": True if name == "factual_grounding" else 4, "rationale": "A reason."} for name in names
+        }},
+    }, snapshot)
+    assert malformed["article_evaluation"]["status"] == "incomplete"
+    assert malformed["article_evaluation"]["overall_score"] is None
+    assert malformed["article_evaluation"]["dimensions"]["factual_grounding"]["score"] is None
