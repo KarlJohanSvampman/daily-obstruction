@@ -174,7 +174,7 @@ def run_once() -> dict:
     """Run one worker cycle and persist its result, making failures observable."""
     started = perf_counter()
     cycle_started_at = datetime.now(timezone.utc)
-    metrics = {"sources_polled": 0, "article_updates_detected": 0, "change_investigations_queued": 0, "provisional_conflicts_discovered": 0, "developments_proposed": 0, "media_attention_snapshots_refreshed": 0, "editions_generated": 0, "investigations_processed": 0, "institutional_sources_refreshed": 0}
+    metrics = {"sources_polled": 0, "article_updates_detected": 0, "change_investigations_queued": 0, "change_development_events_checked": 0, "change_developments_proposed": 0, "provisional_conflicts_discovered": 0, "developments_proposed": 0, "media_attention_snapshots_refreshed": 0, "editions_generated": 0, "investigations_processed": 0, "institutional_sources_refreshed": 0}
     try:
         metrics["sources_polled"] = poll_due_sources()
         with SessionLocal() as db:
@@ -185,6 +185,10 @@ def run_once() -> dict:
             ) or 0
             change_result = queue_investigations_for_changes(db)
             metrics["change_investigations_queued"] = change_result["conflicts_queued"]
+            from app.monitoring import extract_developments_for_changes
+            development_result = extract_developments_for_changes(db)
+            metrics["change_development_events_checked"] = development_result["events_checked"]
+            metrics["change_developments_proposed"] = development_result["developments_proposed"]
             metrics["provisional_conflicts_discovered"] = auto_discover_conflicts(db)
             metrics["developments_proposed"] = extract_conflict_developments(db)
             metrics["media_attention_snapshots_refreshed"] = snapshot_daily_media_attention(db)

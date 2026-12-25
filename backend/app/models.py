@@ -465,3 +465,5 @@ class SourceArticleChangeEvent(Base):
     )
     investigation_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     investigation_conflict_ids: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
+    development_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    development_conflict_ids: Mapped[list] = mapped_column(JSON, default=list, nullable=False)

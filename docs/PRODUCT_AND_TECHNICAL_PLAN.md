@@ -197,3 +197,12 @@ The improvement endpoint refuses to modify stories that have entered review/publ
 - Each content-change event records whether it was checked and which conflicts received a handoff. Metadata-only corrections do not trigger investigation.
 - Closed conflicts are not re-investigated automatically. New/unlinked articles remain in the existing discovery path.
 - Feed changes remain unverified reporting signals; AI analysis and human editorial review are still required.
+
+
+### M47 follow-up — Change-triggered development extraction
+
+- Material feed revisions linked to active/review conflicts are prioritized for conflict-development extraction, including revised articles already linked to an earlier timeline item.
+- Extraction compares candidates with the existing conflict timeline and links a revised article to an existing development when it is a duplicate; distinct candidates remain `proposed`.
+- Persist per-event, per-conflict handoff state. Failed provider calls remain retryable; successful handoffs are not repeated on every worker cycle.
+- Extraction is limited to the changed article and its conflict context; ordinary discovery continues to handle previously unlinked articles.
+- No AI-generated candidate is automatically confirmed, and feed revisions do not establish that the reported event occurred.

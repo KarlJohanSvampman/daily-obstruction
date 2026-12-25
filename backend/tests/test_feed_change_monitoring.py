@@ -227,3 +227,116 @@ def test_metadata_correction_does_not_trigger_investigation():
     finally:
         Base.metadata.drop_all(bind=engine)
         engine.dispose()
+
+
+
+def test_material_change_runs_targeted_development_extraction_even_when_article_already_linked():
+    from app.monitoring import extract_developments_for_changes
+    from app.models import ConflictDevelopment, DevelopmentArticle
+
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(bind=engine)
+    factory = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+    try:
+        with factory() as db:
+            source = Source(name="Publisher", feed_url="https://publisher.test/feed.xml", publisher="Publisher")
+            db.add(source)
+            db.flush()
+            article = SourceArticle(
+                source_id=source.id, title="Updated report: parliament approves the measure",
+                canonical_url="https://publisher.test/story",
+                summary="The revised report now describes a separate vote approving implementation.",
+                content_hash="d" * 64, filter_status="included", filter_reasons=[],
+            )
+            conflict = Conflict(title="Tracked policy dispute", status="active")
+            db.add_all([article, conflict])
+            db.flush()
+            db.add(ConflictArticle(conflict_id=conflict.id, article_id=article.id))
+            existing = ConflictDevelopment(
+                conflict_id=conflict.id, title="Committee debates the proposal",
+                summary="The committee held an earlier debate on the proposal.",
+                development_type="event", status="proposed", confidence=0.9,
+            )
+            db.add(existing)
+            db.flush()
+            db.add(DevelopmentArticle(development_id=existing.id, article_id=article.id))
+            event = SourceArticleChangeEvent(
+                source_article_id=article.id, source_id=source.id,
+                change_type="content_updated", changed_fields=["summary"],
+                before={"summary": "The original report only described the proposal."},
+                after={"summary": article.summary},
+                previous_hash="c" * 64, current_hash="d" * 64,
+            )
+            db.add(event)
+            db.commit()
+            event_id, conflict_id, article_id = event.id, conflict.id, article.id
+
+            def provider(snapshot):
+                assert snapshot["new_articles"][0]["id"] == article_id
+                assert snapshot["new_articles"][0]["summary"] == (
+                    "The revised report now describes a separate vote approving implementation."
+                )
+                return {"developments": [{
+                    "title": "Parliament approves implementation",
+                    "summary": "Parliament voted to approve the measure, moving it from proposal to implementation.",
+                    "development_type": "decision",
+                    "occurred_at": "2026-12-25T10:00:00Z",
+                    "article_ids": [article_id],
+                    "confidence": 0.94,
+                }]}
+
+            result = extract_developments_for_changes(db, provider=provider)
+            assert result == {"events_checked": 1, "conflicts_processed": 1, "developments_proposed": 1}
+            items = db.scalars(select(ConflictDevelopment).where(
+                ConflictDevelopment.conflict_id == conflict_id,
+            )).all()
+            assert len(items) == 2
+            assert all(item.status == "proposed" for item in items)
+            assert db.get(SourceArticleChangeEvent, event_id).development_checked_at is not None
+            assert db.get(SourceArticleChangeEvent, event_id).development_conflict_ids == [conflict_id]
+    finally:
+        Base.metadata.drop_all(bind=engine)
+        engine.dispose()
+
+
+def test_failed_change_development_extraction_remains_retryable():
+    from app.monitoring import extract_developments_for_changes
+
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(bind=engine)
+    factory = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+    try:
+        with factory() as db:
+            source = Source(name="Publisher", feed_url="https://publisher.test/feed.xml")
+            db.add(source)
+            db.flush()
+            article = SourceArticle(
+                source_id=source.id, title="Revised headline",
+                canonical_url="https://publisher.test/story", summary="Updated report with new facts.",
+            )
+            conflict = Conflict(title="Tracked issue", status="active")
+            db.add_all([article, conflict])
+            db.flush()
+            db.add(ConflictArticle(conflict_id=conflict.id, article_id=article.id))
+            event = SourceArticleChangeEvent(
+                source_article_id=article.id, source_id=source.id,
+                change_type="content_updated", changed_fields=["summary"],
+                before={"summary": "Old summary."}, after={"summary": article.summary},
+            )
+            db.add(event)
+            db.commit()
+            event_id = event.id
+
+            def broken_provider(snapshot):
+                raise RuntimeError("temporary provider failure")
+
+            try:
+                extract_developments_for_changes(db, provider=broken_provider)
+            except RuntimeError:
+                pass
+            else:
+                raise AssertionError("provider failure should remain visible to the worker")
+            assert db.get(SourceArticleChangeEvent, event_id).development_checked_at is None
+    finally:
+        Base.metadata.drop_all(bind=engine)
+        engine.dispose()
