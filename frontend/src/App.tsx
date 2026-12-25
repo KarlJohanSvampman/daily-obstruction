@@ -399,6 +399,7 @@ function InvestigationWorkspace(){
   const [provider,setProvider]=useState<any>(null);
   const [loading,setLoading]=useState(true);
   const [busy,setBusy]=useState(false);
+  const [improving,setImproving]=useState<number|null>(null);
   const [error,setError]=useState('');
   const [notice,setNotice]=useState('');
   const load=async()=>{
@@ -435,6 +436,17 @@ function InvestigationWorkspace(){
     }catch(e){setError(e instanceof Error?e.message:'Queue request failed');}
     finally{setBusy(false);}
   };
+  const improveDraft=async(jobId:number)=>{
+    setImproving(jobId);setError('');setNotice('');
+    try{
+      const r=await fetch('/api/investigations/'+jobId+'/improve',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({})});
+      const data=await r.json();if(!r.ok)throw new Error(data.detail||'Could not improve the draft');
+      const delta=data.comparison?.score_delta;
+      setNotice('Draft revision '+data.story.revision_number+' saved. Evaluation: '+(data.comparison?.previous_score??'—')+'/5 → '+(data.comparison?.revised_score??'—')+'/5'+(delta===null||delta===undefined?'':' ('+(delta>0?'+':'')+delta+')')+'. Human editorial review is still required.');
+      if(selected)await loadJobs(selected);
+    }catch(e){setError(e instanceof Error?e.message:'Improvement failed');}
+    finally{setImproving(null);}
+  };
   const selectedConflict=conflicts.find(c=>c.id===selected);
   const completed=jobs.filter(j=>j.status==='completed').length;
   const queued=jobs.filter(j=>j.status==='queued'||j.status==='running').length;
@@ -457,7 +469,7 @@ function InvestigationWorkspace(){
           <div className="investigation-job-head"><div><span className={'story-status '+(job.status==='completed'?'published':job.status==='failed'?'rejected':'draft')}>{job.status}</span><b>Investigation #{job.id}</b><small>{job.profile_id?'National edition profile #'+job.profile_id:'Generic edition'} · {new Date(job.created_at).toLocaleString()}</small></div><span>{job.attempts} attempt{job.attempts===1?'':'s'}</span></div>
           {job.last_error&&<div className="ops-error"><b>Processing error</b><p>{job.last_error}</p></div>}
           {job.result&&<div className="investigation-result">
-            <div className="investigation-summary"><h4>Summary</h4><p>{job.result.summary||'No summary returned.'}</p><div className="intelligence-score-row">{job.result.newsworthiness?.score!==null&&job.result.newsworthiness?.score!==undefined&&<span className="period">Newsworthiness: {job.result.newsworthiness.score}/100</span>}{job.result.information_quality?.score!==null&&job.result.information_quality?.score!==undefined&&<span className="period">Information quality: {job.result.information_quality.score}/100</span>}</div>{job.result.information_quality?.rationale&&<p className="information-quality-rationale">{job.result.information_quality.rationale}</p>}{job.result.information_quality?.dimensions&&<div className="information-quality-dimensions">{Object.entries(job.result.information_quality.dimensions).map(([key,value])=><span key={key}><small>{key.replace(/_/g,' ')}</small><b>{value===null?'—':String(value)+'/5'}</b></span>)}</div>}{job.result.generated_article?.story_id&&<div className="generated-article-notice"><Check size={14}/><div><b>AI article draft created</b><small>Story #{job.result.generated_article.story_id} · {job.result.generated_article.source_count} linked sources · saved in Editorial → Story drafts for review.</small></div></div>}<small>{job.result.model||'AI model'} · {job.result.generated_at?new Date(job.result.generated_at).toLocaleString():''}</small></div>
+            <div className="investigation-summary"><h4>Summary</h4><p>{job.result.summary||'No summary returned.'}</p><div className="intelligence-score-row">{job.result.newsworthiness?.score!==null&&job.result.newsworthiness?.score!==undefined&&<span className="period">Newsworthiness: {job.result.newsworthiness.score}/100</span>}{job.result.information_quality?.score!==null&&job.result.information_quality?.score!==undefined&&<span className="period">Information quality: {job.result.information_quality.score}/100</span>}</div>{job.result.information_quality?.rationale&&<p className="information-quality-rationale">{job.result.information_quality.rationale}</p>}{job.result.information_quality?.dimensions&&<div className="information-quality-dimensions">{Object.entries(job.result.information_quality.dimensions).map(([key,value])=><span key={key}><small>{key.replace(/_/g,' ')}</small><b>{value===null?'—':String(value)+'/5'}</b></span>)}</div>}{job.result.generated_article?.story_id&&<><div className="generated-article-notice"><Check size={14}/><div><b>AI article draft created</b><small>Story #{job.result.generated_article.story_id} · {job.result.generated_article.source_count} linked sources · saved in Editorial → Story drafts for review.</small></div></div>{job.result.generated_article.status==='draft'&&<div className="investigation-improvement-action"><button className="secondary-action" disabled={improving!==null||!provider?.configured} onClick={()=>void improveDraft(job.id)}><Sparkles size={14}/>{improving===job.id?'Improving draft…':'Improve draft from evaluation'}</button><small>Creates a new version, attempts relevant configured primary-source research, and preserves human-edited or reviewed drafts.</small></div>}</>}<small>{job.result.model||'AI model'} · {job.result.generated_at?new Date(job.result.generated_at).toLocaleString():''}</small></div>
             <InvestigationAuthorityWorkspace result={job.result}/>\n            <div className="investigation-section"><h4>Claims and evidence checks</h4>{job.result.claims?.length?(()=>{
               const claims=job.result.claims;
               const counts=claims.reduce((acc:any,claim:any)=>{const status=claim.verification?.status||'insufficient';acc[status]=(acc[status]||0)+1;return acc;},{});

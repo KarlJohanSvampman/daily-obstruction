@@ -164,3 +164,14 @@ The generated article should use these findings to explain what happened, who ca
 Each investigation may include a structured AI self-review of its generated article draft. The review examines nine distinct dimensions: factual grounding, source traceability, attribution, context, perspective coverage, authority and consequences, uncertainty handling, proportionality and relevance, and readability. Every dimension needs a 1–5 score and a written rationale. The overall score is calculated only when all nine dimensions are complete; the model cannot supply an overall score directly. Supporting references are restricted to sources actually attached to the draft. Review issues carry severity and source references, and improvement priorities identify concrete editorial work.
 
 The review signal is advisory: low dimension scores or critical issues flag a draft for attention, but do not approve, reject, publish or automatically block a story. Missing or malformed dimensions produce an incomplete, unscored review. A missing review remains explicitly not provided. The evaluation is an AI self-review against the supplied investigation snapshot, not independent fact verification, a legal review, a truth score or a substitute for named human editorial approval. It remains attached to the immutable investigation job result and its article/source snapshot.
+
+
+## M46 — Editorial improvement loop
+
+An editor can request an improvement pass on an AI-generated draft from its completed investigation. The model receives the prior article and evaluation plus a fresh conflict-scoped evidence snapshot. It is instructed to address concrete low-scoring dimensions, critical/major issues and improvement priorities while preserving sections that do not need changes. It returns a complete revised draft, a structured evaluation, a concise revision summary and the sections changed.
+
+When the improvement identifies institution-specific primary-source research tasks, the system attempts retrieval through the edition's configured institutional source directory. If new evidence is retrieved, it refreshes the evidence snapshot and runs a second improvement pass so the revised draft can use that evidence. Unretrieved tasks remain visible as unresolved priorities; the model must not imply that missing research was completed.
+
+Every accepted improvement appends a new StoryRevision containing the revised content, source register, previous and revised evaluations, score comparison, changed sections and research-enrichment outcome. Earlier revisions remain intact. Numeric score deltas are shown only when both evaluations are complete. Scores remain advisory AI self-reviews, not independent verification or proof of quality.
+
+The improvement endpoint refuses to modify stories that have entered review/publication or whose latest revision indicates human edits. It never approves or publishes a story. Human editorial review remains mandatory.

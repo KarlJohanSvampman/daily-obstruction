@@ -599,3 +599,94 @@ def test_m45_incomplete_or_unprovided_evaluation_never_receives_a_score(investig
     assert malformed["article_evaluation"]["status"] == "incomplete"
     assert malformed["article_evaluation"]["overall_score"] is None
     assert malformed["article_evaluation"]["dimensions"]["factual_grounding"]["score"] is None
+
+
+
+def _complete_evaluation(score=3):
+    dimensions = ("factual_grounding", "source_traceability", "attribution", "context",
+                  "perspective_coverage", "authority_and_consequences", "uncertainty_handling",
+                  "proportionality_and_relevance", "readability")
+    return {"dimensions": {name: {"score": score, "rationale": f"Assessment for {name}.", "article_ids": [7], "research_evidence_ids": []} for name in dimensions},
+            "issues": [], "improvement_priorities": ["Clarify the decision's practical consequences."]}
+
+
+def test_editorial_improvement_appends_revision_and_compares_evaluations(investigation_client, monkeypatch):
+    from app.models import Story, StoryRevision
+    conflict_id, profile_id = investigation_client.test_ids
+    queued = investigation_client.post(f"/conflicts/{conflict_id}/investigations?profile_id={profile_id}").json()
+    class InitialProvider:
+        def analyze(self, snapshot):
+            return validate_analysis({
+                "summary": "Initial investigation.", "claims": [], "research_tasks": [],
+                "newsworthiness": {"score": 60, "rationale": "Public consequences."},
+                "article_draft": {"headline": "Initial river assessment", "dek": "First assessment.", "editorial_angle": "Explain the decision.",
+                                  "body_markdown": "Initial sourced article text. " * 15, "source_article_ids": [snapshot["articles"][0]["id"]], "research_evidence_ids": []},
+                "article_evaluation": _complete_evaluation(2),
+            }, snapshot)
+    with investigation_client.test_session() as db:
+        job = db.get(InvestigationJob, queued["id"])
+        process_one_job(db, InitialProvider(), job)
+        db.refresh(job)
+        story_id = job.result["generated_article"]["story_id"]
+        original_snapshot = db.query(StoryRevision).filter_by(story_id=story_id).one().snapshot["content"].copy()
+    class ImprovementProvider:
+        def improve(self, snapshot, previous_draft, previous_evaluation, focus=None, prior_pass=None):
+            assert previous_draft["headline"] == "Initial river assessment"
+            assert previous_evaluation["overall_score"] == 2
+            assert focus == "Explain consequences more clearly"
+            return validate_analysis({
+                "summary": "Improved investigation.", "claims": [], "research_tasks": [],
+                "newsworthiness": {"score": 60, "rationale": "No score change."},
+                "article_draft": {"headline": "What the river plan changes for residents", "dek": "A clearer account.",
+                                  "editorial_angle": "Explain practical consequences and remaining gaps.",
+                                  "body_markdown": "Improved sourced article with clearer consequences. " * 15,
+                                  "source_article_ids": [snapshot["articles"][0]["id"]], "research_evidence_ids": []},
+                "article_evaluation": _complete_evaluation(4),
+                "editorial_improvement": {"changed_sections": ["Consequences", "What remains unknown"],
+                                          "revision_summary": "Clarified the practical effect and uncertainty.", "unresolved_priorities": []},
+            }, snapshot)
+    monkeypatch.setattr("app.investigation.OpenAICompatibleProvider", lambda: ImprovementProvider())
+    response = investigation_client.post(f"/investigations/{queued['id']}/improve", json={"focus": "Explain consequences more clearly"})
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data["status"] == "improved" and data["comparison"]["score_delta"] == 2
+    assert data["editorial_improvement"]["changed_sections"] == ["Consequences", "What remains unknown"]
+    assert data["editorial_review_required"] is True
+    with investigation_client.test_session() as db:
+        story = db.get(Story, story_id)
+        revisions = db.query(StoryRevision).filter_by(story_id=story_id).order_by(StoryRevision.revision_number).all()
+        assert story.headline == "What the river plan changes for residents"
+        assert len(revisions) == 2 and revisions[0].snapshot["content"] == original_snapshot
+        assert revisions[1].snapshot["editorial_improvement"]["evaluation_comparison"]["score_delta"] == 2
+        assert "human review required" in revisions[1].change_note
+
+
+def test_editorial_improvement_refuses_human_edited_drafts(investigation_client, monkeypatch):
+    from app.models import Story, StoryRevision
+    from app.stories import _record_revision
+    conflict_id, profile_id = investigation_client.test_ids
+    queued = investigation_client.post(f"/conflicts/{conflict_id}/investigations?profile_id={profile_id}").json()
+    class InitialProvider:
+        def analyze(self, snapshot):
+            return validate_analysis({"summary": "Initial investigation.", "claims": [], "research_tasks": [],
+                "newsworthiness": {"score": 50, "rationale": "Initial."},
+                "article_draft": {"headline": "Initial river assessment", "dek": "First assessment.", "editorial_angle": "Explain the decision.",
+                                  "body_markdown": "Initial sourced article text. " * 15, "source_article_ids": [snapshot["articles"][0]["id"]], "research_evidence_ids": []}}, snapshot)
+    with investigation_client.test_session() as db:
+        job = db.get(InvestigationJob, queued["id"])
+        process_one_job(db, InitialProvider(), job)
+        story = db.query(Story).one()
+        story.headline = "Editor changed this headline"
+        _record_revision(db, story, "Editor", "Human editorial changes")
+        db.commit()
+        story_id = story.id
+    class MustNotRunProvider:
+        def improve(self, *args, **kwargs):
+            raise AssertionError("Provider must not run when human edits exist")
+    monkeypatch.setattr("app.investigation.OpenAICompatibleProvider", lambda: MustNotRunProvider())
+    response = investigation_client.post(f"/investigations/{queued['id']}/improve", json={})
+    assert response.status_code == 409 and "Human editorial changes" in response.json()["detail"]
+    with investigation_client.test_session() as db:
+        story = db.get(Story, story_id)
+        assert story.headline == "Editor changed this headline"
+        assert db.query(StoryRevision).filter_by(story_id=story_id).count() == 2
