@@ -913,16 +913,39 @@ def improve_investigation_draft(job_id: int, payload: ImprovementRequest | None 
         raise HTTPException(409, "The story has entered editorial review or publication and cannot be changed by AI")
     latest_revision = db.scalar(select(StoryRevision).where(StoryRevision.story_id == story.id).order_by(StoryRevision.revision_number.desc()).limit(1))
     current_content = {key: getattr(story, key) for key in ("headline", "dek", "editorial_angle", "body_markdown", "author_name")}
-    revision_content = (latest_revision.snapshot or {}).get("content", {}) if latest_revision else {}
-    if latest_revision is None or latest_revision.changed_by != "AI Editorial Engine" or any(revision_content.get(key) != current_content[key] for key in current_content):
+    revision_snapshot = latest_revision.snapshot or {} if latest_revision else {}
+    revision_content = revision_snapshot.get("content", {})
+    allowed_ai_notes = ("AI-generated first draft", "AI-generated evidence update", "AI editorial improvement")
+    current_sources = db.scalars(select(StorySource).where(StorySource.story_id == story.id).order_by(StorySource.id)).all()
+    source_fields = ("source_article_id", "research_evidence_id", "source_label", "source_url", "publisher", "usage_type", "note")
+    current_source_snapshot = [{key: getattr(item, key) for key in source_fields} for item in current_sources]
+    prior_source_snapshot = [
+        {key: item.get(key) for key in source_fields}
+        for item in revision_snapshot.get("source_references", [])
+    ]
+    if (
+        latest_revision is None
+        or latest_revision.changed_by != "AI Editorial Engine"
+        or not (latest_revision.change_note or "").startswith(allowed_ai_notes)
+        or any(revision_content.get(key) != current_content[key] for key in current_content)
+        or prior_source_snapshot != current_source_snapshot
+    ):
         raise HTTPException(409, "Human editorial changes were detected; the existing draft and its revisions were preserved")
+    # Always improve the current saved revision, not the original draft from the first investigation.
+    previous_draft = {
+        "headline": story.headline, "dek": story.dek or "", "editorial_angle": story.editorial_angle or "",
+        "body_markdown": story.body_markdown,
+        "source_article_ids": [item.source_article_id for item in current_sources if item.source_article_id is not None],
+        "research_evidence_ids": [item.research_evidence_id for item in current_sources if item.research_evidence_id is not None],
+        "has_traceable_sources": bool(current_sources),
+    }
+    previous_evaluation = (revision_snapshot.get("editorial_improvement") or {}).get("revised_evaluation") or job.result.get("article_evaluation") or {}
     try:
         provider = OpenAICompatibleProvider()
     except ProviderUnavailable as exc:
         raise HTTPException(503, str(exc)) from exc
 
     focus = payload.focus.strip() if payload and payload.focus and payload.focus.strip() else None
-    previous_evaluation = job.result.get("article_evaluation") or {}
     snapshot = build_snapshot(db, job.conflict_id, job.profile_id)
     first_pass = provider.improve(snapshot, previous_draft, previous_evaluation, focus=focus)
     research_enrichment = None
