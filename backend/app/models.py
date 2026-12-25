@@ -441,3 +441,25 @@ class ResearchTaskAttempt(Base):
     evidence_id: Mapped[int | None] = mapped_column(ForeignKey("research_evidence.id", ondelete="SET NULL"), nullable=True)
     details: Mapped[str | None] = mapped_column(Text)
     attempted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class SourceArticleChangeEvent(Base):
+    """Auditable record of a material change observed in an existing feed item."""
+    __tablename__ = "source_article_change_events"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    source_article_id: Mapped[int] = mapped_column(
+        ForeignKey("source_articles.id", ondelete="CASCADE"), nullable=False, index=True,
+    )
+    source_id: Mapped[int] = mapped_column(
+        ForeignKey("sources.id", ondelete="CASCADE"), nullable=False, index=True,
+    )
+    change_type: Mapped[str] = mapped_column(String(30), nullable=False)
+    changed_fields: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
+    before: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
+    after: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
+    previous_hash: Mapped[str | None] = mapped_column(String(64))
+    current_hash: Mapped[str | None] = mapped_column(String(64))
+    detected_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False, index=True,
+    )

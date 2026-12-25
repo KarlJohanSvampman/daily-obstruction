@@ -13,7 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
-from app.models import FilteringRule, Source, SourceArticle
+from app.models import FilteringRule, Source, SourceArticle, SourceArticleChangeEvent
 
 router = APIRouter(prefix="/sources", tags=["sources"])
 rules_router = APIRouter(prefix="/filtering-rules", tags=["filtering"])
@@ -63,6 +63,7 @@ class RefreshOut(BaseModel):
     fetched: int
     added: int
     skipped: int
+    updated: int = 0
     status: str
     message: str | None = None
 
@@ -272,15 +273,11 @@ def refresh_source(source_id: int, db: Session = Depends(get_db)):
         if parsed.bozo and not parsed.entries:
             raise ValueError("The response could not be parsed as a valid RSS or Atom feed")
         rules = db.scalars(select(FilteringRule).where(FilteringRule.enabled.is_(True))).all()
-        added = skipped = 0
+        added = skipped = updated = 0
         for entry in parsed.entries[:500]:
             link = entry.get("link")
             title = (entry.get("title") or "").strip()
             if not link or not title:
-                skipped += 1
-                continue
-            exists = db.scalar(select(SourceArticle.id).where(SourceArticle.source_id == source.id, SourceArticle.canonical_url == link))
-            if exists:
                 skipped += 1
                 continue
             published = None
@@ -289,14 +286,66 @@ def refresh_source(source_id: int, db: Session = Depends(get_db)):
                 import calendar
                 published = datetime.fromtimestamp(calendar.timegm(parsed_date), tz=timezone.utc)
             summary = entry.get("summary") or entry.get("description")
-            filter_status, filter_reasons = evaluate_article(title, summary, source.id, rules)
+            author = entry.get("author")
             raw = f"{title}\n{summary or ''}\n{link}".encode("utf-8")
-            db.add(SourceArticle(source_id=source.id, title=title[:1000], canonical_url=link[:2048], author=entry.get("author"), summary=summary, published_at=published, content_hash=hashlib.sha256(raw).hexdigest(), filter_status=filter_status, filter_reasons=filter_reasons))
+            content_hash = hashlib.sha256(raw).hexdigest()
+            article = db.scalar(select(SourceArticle).where(
+                SourceArticle.source_id == source.id,
+                SourceArticle.canonical_url == link,
+            ))
+            if article is not None:
+                before = {
+                    "title": article.title,
+                    "summary": article.summary,
+                    "author": article.author,
+                    "published_at": article.published_at.isoformat() if article.published_at else None,
+                }
+                after = {
+                    "title": title[:1000],
+                    "summary": summary,
+                    "author": author,
+                    "published_at": published.isoformat() if published else None,
+                }
+                changed_fields = [key for key in before if before[key] != after[key]]
+                if not changed_fields:
+                    skipped += 1
+                    continue
+                previous_hash = article.content_hash
+                content_changed = previous_hash != content_hash
+                article.title = title[:1000]
+                article.summary = summary
+                article.author = author
+                article.published_at = published
+                article.content_hash = content_hash
+                article.fetched_at = now
+                article.filter_status, article.filter_reasons = evaluate_article(
+                    article.title, article.summary, source.id, rules,
+                )
+                db.add(SourceArticleChangeEvent(
+                    source_article_id=article.id,
+                    source_id=source.id,
+                    change_type="content_updated" if content_changed else "metadata_updated",
+                    changed_fields=changed_fields,
+                    before=before,
+                    after=after,
+                    previous_hash=previous_hash,
+                    current_hash=content_hash,
+                    detected_at=now,
+                ))
+                updated += 1
+                continue
+            filter_status, filter_reasons = evaluate_article(title, summary, source.id, rules)
+            db.add(SourceArticle(
+                source_id=source.id, title=title[:1000], canonical_url=link[:2048],
+                author=author, summary=summary, published_at=published,
+                content_hash=content_hash, filter_status=filter_status,
+                filter_reasons=filter_reasons,
+            ))
             added += 1
         source.last_success_at = now
         source.last_error = None
         db.commit()
-        return RefreshOut(source_id=source.id, fetched=len(parsed.entries), added=added, skipped=skipped, status="ok")
+        return RefreshOut(source_id=source.id, fetched=len(parsed.entries), added=added, skipped=skipped, updated=updated, status="ok")
     except (httpx.HTTPError, ValueError) as exc:
         db.rollback()
         source = _source_or_404(db, source_id)
