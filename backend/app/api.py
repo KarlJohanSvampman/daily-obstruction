@@ -311,7 +311,7 @@ def refresh_source(source_id: int, db: Session = Depends(get_db)):
                     skipped += 1
                     continue
                 previous_hash = article.content_hash
-                content_changed = previous_hash != content_hash
+                content_changed = any(field in changed_fields for field in ("title", "summary"))
                 article.title = title[:1000]
                 article.summary = summary
                 article.author = author

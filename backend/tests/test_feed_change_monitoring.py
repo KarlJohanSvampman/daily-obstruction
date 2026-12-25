@@ -62,7 +62,7 @@ def test_refresh_records_content_revision_and_exposes_it_to_monitoring_api():
                 source_id=source.id, title="Original headline",
                 canonical_url="https://publisher.test/story",
                 summary="The original short summary.", author="Reporter",
-                published_at=datetime(2026, 12, 24, tzinfo=timezone.utc),
+                published_at=None,
                 content_hash="a" * 64, filter_status="included", filter_reasons=[],
             )
             db.add(article)
