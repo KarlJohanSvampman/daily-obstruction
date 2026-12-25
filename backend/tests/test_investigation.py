@@ -634,7 +634,7 @@ def test_editorial_improvement_appends_revision_and_compares_evaluations(investi
             assert previous_draft["headline"] == "Initial river assessment"
             assert previous_evaluation["overall_score"] == 2
             assert focus == "Explain consequences more clearly"
-            return validate_analysis({
+            result = validate_analysis({
                 "summary": "Improved investigation.", "claims": [], "research_tasks": [],
                 "newsworthiness": {"score": 60, "rationale": "No score change."},
                 "article_draft": {"headline": "What the river plan changes for residents", "dek": "A clearer account.",
@@ -642,9 +642,15 @@ def test_editorial_improvement_appends_revision_and_compares_evaluations(investi
                                   "body_markdown": "Improved sourced article with clearer consequences. " * 15,
                                   "source_article_ids": [snapshot["articles"][0]["id"]], "research_evidence_ids": []},
                 "article_evaluation": _complete_evaluation(4),
-                "editorial_improvement": {"changed_sections": ["Consequences", "What remains unknown"],
-                                          "revision_summary": "Clarified the practical effect and uncertainty.", "unresolved_priorities": []},
             }, snapshot)
+            # Mirror OpenAICompatibleProvider.improve(), which validates the
+            # investigation payload and then separately sanitizes this metadata.
+            result["editorial_improvement"] = {
+                "changed_sections": ["Consequences", "What remains unknown"],
+                "revision_summary": "Clarified the practical effect and uncertainty.",
+                "unresolved_priorities": [],
+            }
+            return result
     monkeypatch.setattr("app.investigation.OpenAICompatibleProvider", lambda: ImprovementProvider())
     response = investigation_client.post(f"/investigations/{queued['id']}/improve", json={"focus": "Explain consequences more clearly"})
     assert response.status_code == 200, response.text
