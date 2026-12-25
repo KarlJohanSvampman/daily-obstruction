@@ -175,3 +175,15 @@ When the improvement identifies institution-specific primary-source research tas
 Every accepted improvement appends a new StoryRevision containing the revised content, source register, previous and revised evaluations, score comparison, changed sections and research-enrichment outcome. Earlier revisions remain intact. Numeric score deltas are shown only when both evaluations are complete. Scores remain advisory AI self-reviews, not independent verification or proof of quality.
 
 The improvement endpoint refuses to modify stories that have entered review/publication or whose latest revision indicates human edits. It never approves or publishes a story. Human editorial review remains mandatory.
+
+
+## M47 — Continuous feed-change monitoring
+
+- Existing RSS ingestion remains the single feed polling pipeline.
+- When a previously ingested feed URL reappears with changed title, summary, author or publication metadata, update the current article record and append an immutable before/after change event.
+- Distinguish content revisions from metadata-only revisions; do not count a revision as a newly published article or as a new independent outlet.
+- Re-evaluate the changed article against current filtering rules.
+- Expose recent detected changes with source and linked-conflict context through a read-only monitoring API.
+- Surface the number of detected article revisions in worker heartbeat metrics.
+- Treat feed revisions as triage signals only. They do not automatically confirm a conflict development, change newsworthiness, trigger publication or bypass human review.
+- Preserve the prior values and hashes in the change event so later investigations can reconstruct what the feed showed at detection time.

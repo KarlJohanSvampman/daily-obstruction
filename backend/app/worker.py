@@ -3,7 +3,7 @@ import time
 from datetime import date, datetime, timedelta, timezone
 from time import perf_counter
 
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 
 from app.api import refresh_source
 from app.core.database import SessionLocal
@@ -15,7 +15,7 @@ from app.media_attention import snapshot_daily_media_attention
 from app.investigation import process_queued_investigations
 from app.institutional_sources import refresh_institutional_sources
 from app.core.config import settings
-from app.models import Conflict, InstitutionalSourceSync, InvestigationJob, PublicationEditionProfile
+from app.models import Conflict, InstitutionalSourceSync, InvestigationJob, PublicationEditionProfile, SourceArticleChangeEvent
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger("daily_obstruction.poller")
@@ -172,10 +172,16 @@ def record_worker_heartbeat(
 def run_once() -> dict:
     """Run one worker cycle and persist its result, making failures observable."""
     started = perf_counter()
-    metrics = {"sources_polled": 0, "provisional_conflicts_discovered": 0, "developments_proposed": 0, "media_attention_snapshots_refreshed": 0, "editions_generated": 0, "investigations_processed": 0, "institutional_sources_refreshed": 0}
+    cycle_started_at = datetime.now(timezone.utc)
+    metrics = {"sources_polled": 0, "article_updates_detected": 0, "provisional_conflicts_discovered": 0, "developments_proposed": 0, "media_attention_snapshots_refreshed": 0, "editions_generated": 0, "investigations_processed": 0, "institutional_sources_refreshed": 0}
     try:
         metrics["sources_polled"] = poll_due_sources()
         with SessionLocal() as db:
+            metrics["article_updates_detected"] = db.scalar(
+                select(func.count()).select_from(SourceArticleChangeEvent).where(
+                    SourceArticleChangeEvent.detected_at >= cycle_started_at
+                )
+            ) or 0
             metrics["provisional_conflicts_discovered"] = auto_discover_conflicts(db)
             metrics["developments_proposed"] = extract_conflict_developments(db)
             metrics["media_attention_snapshots_refreshed"] = snapshot_daily_media_attention(db)

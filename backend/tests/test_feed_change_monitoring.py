@@ -1,0 +1,138 @@
+from datetime import datetime, timezone
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from app.core.database import Base, get_db
+from app.main import app
+from app.models import Conflict, ConflictArticle, Source, SourceArticle, SourceArticleChangeEvent
+
+
+def _entry(title, summary, author="Reporter", link="https://publisher.test/story"):
+    return {"title": title, "summary": summary, "link": link, "author": author,
+            "published_parsed": None, "updated_parsed": None}
+
+
+def _client_and_factory():
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(bind=engine)
+    factory = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+
+    def override_get_db():
+        db = factory()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    app.dependency_overrides[get_db] = override_get_db
+    return engine, factory
+
+
+class _Response:
+    content = b"<rss/>"
+    def raise_for_status(self):
+        return None
+
+
+class _Client:
+    def __init__(self, **kwargs):
+        pass
+    def __enter__(self):
+        return self
+    def __exit__(self, *args):
+        return False
+    def get(self, url):
+        return _Response()
+
+
+def test_refresh_records_content_revision_and_exposes_it_to_monitoring_api():
+    engine, factory = _client_and_factory()
+    try:
+        with factory() as db:
+            source = Source(name="Publisher", feed_url="https://publisher.test/feed.xml",
+                            publisher="Publisher", enabled=True)
+            db.add(source)
+            db.flush()
+            article = SourceArticle(
+                source_id=source.id, title="Original headline",
+                canonical_url="https://publisher.test/story",
+                summary="The original short summary.", author="Reporter",
+                published_at=None,
+                content_hash="a" * 64, filter_status="included", filter_reasons=[],
+            )
+            db.add(article)
+            db.flush()
+            conflict = Conflict(title="Tracked issue")
+            db.add(conflict)
+            db.flush()
+            db.add(ConflictArticle(conflict_id=conflict.id, article_id=article.id))
+            db.commit()
+            source_id, article_id, conflict_id = source.id, article.id, conflict.id
+
+        parsed = SimpleNamespace(bozo=False, entries=[
+            _entry("Updated headline", "A materially expanded account with new details.")
+        ])
+        with patch("app.api._assert_public_feed_url"), patch("app.api.httpx.Client", _Client), patch("app.api.feedparser.parse", return_value=parsed):
+            with TestClient(app) as client:
+                response = client.post(f"/sources/{source_id}/refresh")
+                assert response.status_code == 200
+                assert response.json()["added"] == 0
+                assert response.json()["updated"] == 1
+                payload = client.get(f"/monitoring/changes?conflict_id={conflict_id}").json()
+                assert payload["count"] == 1
+                event = payload["changes"][0]
+                assert event["change_type"] == "content_updated"
+                assert event["changed_fields"] == ["title", "summary"]
+                assert event["before"]["title"] == "Original headline"
+                assert event["after"]["title"] == "Updated headline"
+                assert event["article"]["id"] == article_id
+                assert event["conflict_ids"] == [conflict_id]
+
+        with factory() as db:
+            assert db.get(SourceArticle, article_id).title == "Updated headline"
+            assert len(db.scalars(select(SourceArticleChangeEvent)).all()) == 1
+    finally:
+        app.dependency_overrides.clear()
+        Base.metadata.drop_all(bind=engine)
+        engine.dispose()
+
+
+def test_metadata_only_revision_is_distinguished_and_unchanged_poll_is_ignored():
+    engine, factory = _client_and_factory()
+    try:
+        with factory() as db:
+            source = Source(name="Publisher", feed_url="https://publisher.test/feed.xml",
+                            publisher="Publisher")
+            db.add(source)
+            db.flush()
+            db.add(SourceArticle(
+                source_id=source.id, title="Stable headline",
+                canonical_url="https://publisher.test/story", summary="Same summary.",
+                author=None, content_hash="b" * 64,
+                filter_status="included", filter_reasons=[],
+            ))
+            db.commit()
+            source_id = source.id
+
+        parsed = SimpleNamespace(bozo=False, entries=[_entry("Stable headline", "Same summary.")])
+        with patch("app.api._assert_public_feed_url"), patch("app.api.httpx.Client", _Client), patch("app.api.feedparser.parse", return_value=parsed):
+            with TestClient(app) as client:
+                first = client.post(f"/sources/{source_id}/refresh")
+                assert first.json()["updated"] == 1
+                assert first.json()["added"] == 0
+                second = client.post(f"/sources/{source_id}/refresh")
+                assert second.json()["updated"] == 0
+                assert second.json()["skipped"] == 1
+                payload = client.get("/monitoring/changes").json()
+                assert payload["count"] == 1
+                assert payload["changes"][0]["change_type"] == "metadata_updated"
+                assert payload["changes"][0]["changed_fields"] == ["author"]
+    finally:
+        app.dependency_overrides.clear()
+        Base.metadata.drop_all(bind=engine)
+        engine.dispose()
