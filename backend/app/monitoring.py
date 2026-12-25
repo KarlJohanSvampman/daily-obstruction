@@ -110,3 +110,92 @@ def queue_investigations_for_changes(db: Session, limit: int = 100) -> dict:
         "events_checked": checked,
         "conflicts_queued": len(queued_conflicts),
     }
+
+
+
+def extract_developments_for_changes(db, limit: int = 100, provider=None) -> dict:
+    """Prioritize changed articles for development extraction, once per linked conflict.
+
+    Successful conflict handoffs are recorded per event. Failed extraction remains
+    retryable; no proposed development is ever auto-confirmed.
+    """
+    from app.conflict_developments import extract_conflict_developments
+    from app.core.config import settings
+
+    configured = bool(
+        settings.ai_api_base_url.strip() and settings.ai_api_key.strip()
+        and settings.ai_model.strip()
+    )
+    if provider is None and not configured:
+        return {"events_checked": 0, "conflicts_processed": 0, "developments_proposed": 0}
+
+    events = db.scalars(
+        select(SourceArticleChangeEvent)
+        .where(
+            SourceArticleChangeEvent.change_type == "content_updated",
+            SourceArticleChangeEvent.development_checked_at.is_(None),
+        )
+        .order_by(SourceArticleChangeEvent.detected_at.asc(), SourceArticleChangeEvent.id.asc())
+        .limit(max(1, min(limit, 500)))
+    ).all()
+    grouped: dict[int, dict] = {}
+    event_conflicts: dict[int, list[int]] = {}
+    for event in events:
+        conflict_ids = db.scalars(
+            select(Conflict.id)
+            .join(ConflictArticle, ConflictArticle.conflict_id == Conflict.id)
+            .where(
+                ConflictArticle.article_id == event.source_article_id,
+                Conflict.status.in_({"active", "review"}),
+            )
+            .order_by(Conflict.id)
+        ).all()
+        event_conflicts[event.id] = list(conflict_ids)
+        completed = set(event.development_conflict_ids or [])
+        for conflict_id in conflict_ids:
+            if conflict_id in completed:
+                continue
+            entry = grouped.setdefault(conflict_id, {"article_ids": set(), "event_ids": []})
+            entry["article_ids"].add(event.source_article_id)
+            entry["event_ids"].append(event.id)
+
+    proposed = 0
+    processed = 0
+    for conflict_id, entry in grouped.items():
+        # Raise on provider/retrieval errors so the event remains eligible for retry.
+        count = extract_conflict_developments(
+            db, provider=provider, limit=1, conflict_ids=[conflict_id],
+            include_article_ids_by_conflict={conflict_id: entry["article_ids"]},
+            raise_on_error=True,
+        )
+        proposed += count
+        processed += 1
+        for event_id in entry["event_ids"]:
+            event = db.get(SourceArticleChangeEvent, event_id)
+            if event is None:
+                continue
+            completed = set(event.development_conflict_ids or [])
+            completed.add(conflict_id)
+            event.development_conflict_ids = sorted(completed)
+            if set(event_conflicts.get(event_id, [])) <= completed:
+                event.development_checked_at = datetime.now(timezone.utc)
+        db.commit()
+
+    checked = 0
+    for event in events:
+        event = db.get(SourceArticleChangeEvent, event.id)
+        if event is not None and not event_conflicts.get(event.id):
+            event.development_checked_at = datetime.now(timezone.utc)
+            checked += 1
+    if checked:
+        db.commit()
+    completed_events = sum(
+        1 for event in events
+        if (current := db.get(SourceArticleChangeEvent, event.id)) is not None
+        and current.development_checked_at is not None
+    )
+    return {
+        "events_checked": completed_events,
+        "conflicts_processed": processed,
+        "developments_proposed": proposed,
+    }

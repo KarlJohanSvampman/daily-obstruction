@@ -10,7 +10,7 @@ from difflib import SequenceMatcher
 from datetime import datetime, timezone
 
 import httpx
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import selectinload
 
 from app.core.config import settings
@@ -75,14 +75,27 @@ def _normal_title(value: str) -> str:
     return re.sub(r"[^a-z0-9]+", " ", value.casefold()).strip()
 
 
-def extract_conflict_developments(db, provider=None, limit: int = 8) -> int:
-    """Extract proposed timeline events from new, not-yet-linked conflict articles."""
+def extract_conflict_developments(
+    db, provider=None, limit: int = 8, *, conflict_ids: list[int] | None = None,
+    include_article_ids_by_conflict: dict[int, set[int]] | None = None,
+    raise_on_error: bool = False,
+) -> int:
+    """Extract proposed timeline events, optionally prioritizing changed articles.
+
+    Targeted article IDs are included even when already linked to a timeline item:
+    a revised report can describe a second, distinct development. Existing timeline
+    context and title/date deduplication still prevent duplicate event records.
+    """
     configured = bool(settings.ai_api_base_url.strip() and settings.ai_api_key.strip() and settings.ai_model.strip())
     if provider is None and not configured:
         return 0
+    conflict_query = select(Conflict).where(Conflict.status.in_({"active", "review"}))
+    if conflict_ids is not None:
+        if not conflict_ids:
+            return 0
+        conflict_query = conflict_query.where(Conflict.id.in_(conflict_ids))
     conflicts = db.scalars(
-        select(Conflict).where(Conflict.status.in_({"active", "review"}))
-        .order_by(Conflict.updated_at.desc()).limit(max(1, min(limit, 20)))
+        conflict_query.order_by(Conflict.updated_at.desc()).limit(max(1, min(limit, 20)))
     ).all()
     proposed = 0
     for conflict in conflicts:
@@ -92,10 +105,16 @@ def extract_conflict_developments(db, provider=None, limit: int = 8) -> int:
             .join(Source, Source.id == SourceArticle.source_id)
             .where(
                 ConflictArticle.conflict_id == conflict.id,
-                ~SourceArticle.id.in_(
-                    select(DevelopmentArticle.article_id)
-                    .join(ConflictDevelopment, ConflictDevelopment.id == DevelopmentArticle.development_id)
-                    .where(ConflictDevelopment.conflict_id == conflict.id)
+                (
+                    SourceArticle.id.in_(
+                        (include_article_ids_by_conflict or {}).get(conflict.id, set()) or {-1}
+                    )
+                    if include_article_ids_by_conflict is not None
+                    else ~SourceArticle.id.in_(
+                        select(DevelopmentArticle.article_id)
+                        .join(ConflictDevelopment, ConflictDevelopment.id == DevelopmentArticle.development_id)
+                        .where(ConflictDevelopment.conflict_id == conflict.id)
+                    )
                 ),
             )
             .order_by(SourceArticle.published_at.desc().nullslast(), SourceArticle.id.desc())
@@ -155,6 +174,8 @@ def extract_conflict_developments(db, provider=None, limit: int = 8) -> int:
             items = validate_development_output(raw, {article["id"] for article in articles})
         except Exception:
             logger.exception("Development extraction failed for conflict_id=%s", conflict.id)
+            if raise_on_error:
+                raise
             continue
 
         for item in items:
