@@ -6,7 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
-from app.models import ConflictArticle, Source, SourceArticle, SourceArticleChangeEvent
+from app.models import Conflict, ConflictArticle, Source, SourceArticle, SourceArticleChangeEvent
 
 router = APIRouter(prefix="/monitoring", tags=["monitoring"])
 
@@ -65,4 +65,48 @@ def list_detected_changes(
             "Feed-item revisions are monitoring signals only. They are not independent "
             "confirmation that the underlying event occurred or materially changed."
         ),
+    }
+
+
+
+def queue_investigations_for_changes(db: Session, limit: int = 100) -> dict:
+    """Queue fresh snapshots for linked active conflicts affected by article content revisions.
+
+    Feed metadata corrections are ignored. The event is marked checked only after all
+    relevant queue operations succeed; the queue itself deduplicates identical snapshots.
+    """
+    from app.investigation import enqueue_for_all_editions
+
+    events = db.scalars(
+        select(SourceArticleChangeEvent)
+        .where(
+            SourceArticleChangeEvent.change_type == "content_updated",
+            SourceArticleChangeEvent.investigation_checked_at.is_(None),
+        )
+        .order_by(SourceArticleChangeEvent.detected_at.asc(), SourceArticleChangeEvent.id.asc())
+        .limit(max(1, min(limit, 500)))
+    ).all()
+    checked = 0
+    queued_conflicts: set[int] = set()
+    for event in events:
+        conflict_ids = db.scalars(
+            select(Conflict.id)
+            .join(ConflictArticle, ConflictArticle.conflict_id == Conflict.id)
+            .where(
+                ConflictArticle.article_id == event.source_article_id,
+                Conflict.status.in_({"active", "review"}),
+            )
+            .order_by(Conflict.id)
+        ).all()
+        for conflict_id in conflict_ids:
+            enqueue_for_all_editions(db, conflict_id)
+            queued_conflicts.add(conflict_id)
+        event.investigation_conflict_ids = list(conflict_ids)
+        event.investigation_checked_at = datetime.now(timezone.utc)
+        checked += 1
+    if checked:
+        db.commit()
+    return {
+        "events_checked": checked,
+        "conflicts_queued": len(queued_conflicts),
     }

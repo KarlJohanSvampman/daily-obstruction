@@ -136,3 +136,94 @@ def test_metadata_only_revision_is_distinguished_and_unchanged_poll_is_ignored()
         app.dependency_overrides.clear()
         Base.metadata.drop_all(bind=engine)
         engine.dispose()
+
+
+
+def test_content_revision_queues_fresh_investigation_for_linked_active_conflict_once():
+    from app.monitoring import queue_investigations_for_changes
+    from app.models import InvestigationJob
+
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(bind=engine)
+    factory = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+    try:
+        with factory() as db:
+            source = Source(name="Publisher", feed_url="https://publisher.test/feed.xml", publisher="Publisher")
+            db.add(source)
+            db.flush()
+            article = SourceArticle(
+                source_id=source.id, title="Revised headline",
+                canonical_url="https://publisher.test/story",
+                summary="The revised report adds a significant new detail.",
+                content_hash="c" * 64, filter_status="included", filter_reasons=[],
+            )
+            conflict = Conflict(title="Tracked policy dispute", status="active")
+            db.add_all([article, conflict])
+            db.flush()
+            db.add(ConflictArticle(conflict_id=conflict.id, article_id=article.id))
+            event = SourceArticleChangeEvent(
+                source_article_id=article.id, source_id=source.id,
+                change_type="content_updated", changed_fields=["summary"],
+                before={"summary": "Old summary."},
+                after={"summary": article.summary},
+                previous_hash="b" * 64, current_hash="c" * 64,
+            )
+            db.add(event)
+            db.commit()
+            event_id = event.id
+
+            result = queue_investigations_for_changes(db)
+            assert result == {"events_checked": 1, "conflicts_queued": 1}
+            jobs = db.scalars(select(InvestigationJob).where(
+                InvestigationJob.conflict_id == conflict.id,
+            )).all()
+            assert len(jobs) == 1
+            assert jobs[0].status == "queued"
+            assert jobs[0].input_snapshot["articles"][0]["summary"] == article.summary
+
+            second = queue_investigations_for_changes(db)
+            assert second == {"events_checked": 0, "conflicts_queued": 0}
+            assert db.scalars(select(InvestigationJob)).all().__len__() == 1
+            checked_event = db.get(SourceArticleChangeEvent, event_id)
+            assert checked_event.investigation_conflict_ids == [conflict.id]
+            assert checked_event.investigation_checked_at is not None
+    finally:
+        Base.metadata.drop_all(bind=engine)
+        engine.dispose()
+
+
+def test_metadata_correction_does_not_trigger_investigation():
+    from app.monitoring import queue_investigations_for_changes
+
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(bind=engine)
+    factory = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+    try:
+        with factory() as db:
+            source = Source(name="Publisher", feed_url="https://publisher.test/feed.xml")
+            db.add(source)
+            db.flush()
+            article = SourceArticle(
+                source_id=source.id, title="Headline",
+                canonical_url="https://publisher.test/story",
+                filter_status="included", filter_reasons=[],
+            )
+            db.add(article)
+            db.flush()
+            conflict = Conflict(title="Tracked issue", status="active")
+            db.add(conflict)
+            db.flush()
+            db.add(ConflictArticle(conflict_id=conflict.id, article_id=article.id))
+            db.add(SourceArticleChangeEvent(
+                source_article_id=article.id, source_id=source.id,
+                change_type="metadata_updated", changed_fields=["author"],
+                before={"author": None}, after={"author": "Reporter"},
+            ))
+            db.commit()
+            result = queue_investigations_for_changes(db)
+            assert result == {"events_checked": 0, "conflicts_queued": 0}
+            from app.models import InvestigationJob
+            assert db.scalars(select(InvestigationJob)).all() == []
+    finally:
+        Base.metadata.drop_all(bind=engine)
+        engine.dispose()
