@@ -12,6 +12,7 @@ from app.models import Edition, Source, WorkerHeartbeat
 from app.conflicts import auto_discover_conflicts
 from app.conflict_developments import extract_conflict_developments
 from app.media_attention import snapshot_daily_media_attention
+from app.monitoring import queue_investigations_for_changes
 from app.investigation import process_queued_investigations
 from app.institutional_sources import refresh_institutional_sources
 from app.core.config import settings
@@ -173,7 +174,7 @@ def run_once() -> dict:
     """Run one worker cycle and persist its result, making failures observable."""
     started = perf_counter()
     cycle_started_at = datetime.now(timezone.utc)
-    metrics = {"sources_polled": 0, "article_updates_detected": 0, "provisional_conflicts_discovered": 0, "developments_proposed": 0, "media_attention_snapshots_refreshed": 0, "editions_generated": 0, "investigations_processed": 0, "institutional_sources_refreshed": 0}
+    metrics = {"sources_polled": 0, "article_updates_detected": 0, "change_investigations_queued": 0, "provisional_conflicts_discovered": 0, "developments_proposed": 0, "media_attention_snapshots_refreshed": 0, "editions_generated": 0, "investigations_processed": 0, "institutional_sources_refreshed": 0}
     try:
         metrics["sources_polled"] = poll_due_sources()
         with SessionLocal() as db:
@@ -182,6 +183,8 @@ def run_once() -> dict:
                     SourceArticleChangeEvent.detected_at >= cycle_started_at
                 )
             ) or 0
+            change_result = queue_investigations_for_changes(db)
+            metrics["change_investigations_queued"] = change_result["conflicts_queued"]
             metrics["provisional_conflicts_discovered"] = auto_discover_conflicts(db)
             metrics["developments_proposed"] = extract_conflict_developments(db)
             metrics["media_attention_snapshots_refreshed"] = snapshot_daily_media_attention(db)

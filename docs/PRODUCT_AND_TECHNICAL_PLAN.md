@@ -187,3 +187,13 @@ The improvement endpoint refuses to modify stories that have entered review/publ
 - Surface the number of detected article revisions in worker heartbeat metrics.
 - Treat feed revisions as triage signals only. They do not automatically confirm a conflict development, change newsworthiness, trigger publication or bypass human review.
 - Preserve the prior values and hashes in the change event so later investigations can reconstruct what the feed showed at detection time.
+
+
+### M47 follow-up — Change-triggered investigation
+
+- Material title/summary revisions on an article already linked to an active or review conflict queue a fresh investigation snapshot for each enabled national edition (or the generic edition when none are enabled).
+- The snapshot uses the current article text and the conflict's existing research/evidence context.
+- Queue idempotency continues to use the investigation request hash; repeated processing of the same event cannot create duplicate identical jobs.
+- Each content-change event records whether it was checked and which conflicts received a handoff. Metadata-only corrections do not trigger investigation.
+- Closed conflicts are not re-investigated automatically. New/unlinked articles remain in the existing discovery path.
+- Feed changes remain unverified reporting signals; AI analysis and human editorial review are still required.
