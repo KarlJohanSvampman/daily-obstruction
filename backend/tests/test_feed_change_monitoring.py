@@ -92,6 +92,10 @@ def test_refresh_records_content_revision_and_exposes_it_to_monitoring_api():
                 assert event["after"]["title"] == "Updated headline"
                 assert event["article"]["id"] == article_id
                 assert event["conflict_ids"] == [conflict_id]
+                assert event["investigation_checked_at"] is None
+                assert event["investigation_conflict_ids"] == []
+                assert event["development_checked_at"] is None
+                assert event["development_conflict_ids"] == []
 
         with factory() as db:
             assert db.get(SourceArticle, article_id).title == "Updated headline"
