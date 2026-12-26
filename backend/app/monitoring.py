@@ -56,6 +56,10 @@ def list_detected_changes(
             },
             "source": {"id": source.id, "name": source.name, "publisher": source.publisher},
             "conflict_ids": conflict_ids,
+            "investigation_checked_at": event.investigation_checked_at.isoformat() if event.investigation_checked_at else None,
+            "investigation_conflict_ids": event.investigation_conflict_ids or [],
+            "development_checked_at": event.development_checked_at.isoformat() if event.development_checked_at else None,
+            "development_conflict_ids": event.development_conflict_ids or [],
         })
     return {
         "since": cutoff.isoformat(),

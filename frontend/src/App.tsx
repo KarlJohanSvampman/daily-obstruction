@@ -9,6 +9,7 @@ const nav = [
   { label: 'Dashboard', icon: LayoutDashboard, subs: ['Overview', 'Pipeline activity'] },
   { label: 'Sources', icon: Rss, subs: ['All sources', 'Feed health', 'Filtering rules'] },
   { label: 'Conflicts', icon: ShieldAlert, subs: ['All conflicts', 'Candidate groups', 'Attention discrepancy', 'Underreported'] },
+  { label: 'Monitoring', icon: Activity, subs: ['Change history', 'Development review'] },
   { label: 'Research', icon: Globe2, subs: ['Research queue', 'AI investigations', 'Statistics', 'Historical context'] },
   { label: 'Editorial', icon: FileText, subs: ['Story drafts', 'Review queue', 'Research briefs', 'Assessments', 'Instructions'] },
   { label: 'Publications', icon: Newspaper, subs: ['Articles', 'Daily editions', 'Weekly editions'] },
@@ -129,6 +130,84 @@ type ConflictDevelopment = {id:number;conflict_id:number;title:string;summary:st
 type DiscrepancyItem = {conflict_id:number;title:string;status:string;newsworthiness_score:number|null;assessment_at:string|null;snapshot_days:number;unique_reporting_articles:number;outlet_days:number;window_days:number;newsworthiness_percentile:number|null;attention_percentile:number|null;discrepancy:number|null;triage_signal:'potentially_undercovered'|'potentially_overcovered'|'roughly_proportional'|'insufficient_data'};
 type DiscrepancySummary = {comparison_basis:string;minimum_snapshot_days:number;comparable_conflict_count:number;items:DiscrepancyItem[];caveat:string};
 type AttentionDetail = {conflict_id:number;title:string;window_days:number;period_start:string;period_end:string;article_count:number;unique_reporting_articles:number;repeated_article_count:number;outlet_days:number;publishers:{publisher:string;article_count:number;unique_reporting_articles:number;repeated_article_count:number}[];articles:{id:number;title:string;url:string;published_at:string;publisher:string;source_name:string}[];articles_truncated:boolean;missing_snapshot_days:string[];snapshot_history:{date:string;article_count:number;unique_outlet_count:number;repeated_article_count:number;confirmed_development_count:number;proposed_development_count:number;updated_at:string|null}[];caveat:string};
+
+
+type MonitoringChange = {id:number;change_type:string;changed_fields:string[];before:Record<string,unknown>;after:Record<string,unknown>;detected_at:string;article:{id:number;title:string;url:string;published_at:string|null};source:{id:number;name:string;publisher:string|null};conflict_ids:number[];investigation_checked_at:string|null;investigation_conflict_ids:number[];development_checked_at:string|null;development_conflict_ids:number[]};
+type ProposedDevelopment = ConflictDevelopment & {conflict_title:string};
+
+function MonitoringWorkspace({tab}:{tab:string}) {
+  const [changes,setChanges]=useState<MonitoringChange[]>([]);
+  const [proposed,setProposed]=useState<ProposedDevelopment[]>([]);
+  const [sinceHours,setSinceHours]=useState(72);
+  const [changeKind,setChangeKind]=useState('all');
+  const [loading,setLoading]=useState(true);
+  const [busy,setBusy]=useState<number|null>(null);
+  const [error,setError]=useState('');
+  const load=async()=>{
+    setLoading(true);
+    try{
+      const [cr,fr]=await Promise.all([fetch('/api/monitoring/changes?since_hours='+sinceHours+'&limit=200'),fetch('/api/conflicts')]);
+      if(!cr.ok||!fr.ok)throw new Error('Could not load monitoring data');
+      const changeData=await cr.json();
+      const conflicts:TrackedConflict[]=await fr.json();
+      setChanges(changeData.changes||[]);
+      const tracked=conflicts.filter(c=>c.status==='active'||c.status==='review');
+      const rows=await Promise.all(tracked.map(async conflict=>{
+        const response=await fetch('/api/conflicts/'+conflict.id+'/developments');
+        if(!response.ok)throw new Error('Could not load proposed developments');
+        const items:ConflictDevelopment[]=await response.json();
+        return items.filter(item=>item.status==='proposed').map(item=>({...item,conflict_title:conflict.title}));
+      }));
+      setProposed(rows.flat().sort((a,b)=>(b.occurred_at||'').localeCompare(a.occurred_at||'')));
+      setError('');
+    }catch(e){setError(e instanceof Error?e.message:'Monitoring request failed');}
+    finally{setLoading(false);}
+  };
+  useEffect(()=>{void load();},[sinceHours]);
+  const decide=async(item:ProposedDevelopment,status:'confirmed'|'rejected')=>{
+    setBusy(item.id);
+    try{
+      const response=await fetch('/api/conflicts/developments/'+item.id,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({status})});
+      const data=await response.json();
+      if(!response.ok)throw new Error(data.detail||'Could not update development');
+      setProposed(old=>old.filter(row=>row.id!==item.id));
+    }catch(e){setError(e instanceof Error?e.message:'Review action failed');}
+    finally{setBusy(null);}
+  };
+  const visibleChanges=changes.filter(item=>changeKind==='all'||item.change_type===(changeKind==='content'?'content_updated':'metadata_updated'));
+  const contentCount=changes.filter(item=>item.change_type==='content_updated').length;
+  const metadataCount=changes.filter(item=>item.change_type==='metadata_updated').length;
+  const handoff=(checkedAt:string|null,ids:number[])=>checkedAt?(ids.length?'Queued for '+ids.length+' conflict(s)':'Checked · no active linked conflicts'):'Pending';
+  const displayValue=(value:unknown)=>value===null||value===undefined?'—':String(value);
+  return <section className="content source-page monitoring-page">
+    <div className="heading"><div><div className="eyebrow">MONITORING <span>•</span> CONTINUOUS NEWS FLOW</div><h1>{tab==='Development review'?'Development review':'Change history'}</h1><p>{tab==='Development review'?'Review AI-proposed developments extracted after material feed revisions. Nothing is confirmed without an editor.':'Inspect revisions to previously collected feed items and see the investigation handoffs they triggered.'}</p></div><button className="primary-action" onClick={()=>void load()}><RefreshCw size={14}/> Refresh monitoring</button></div>
+    {error&&<div className="source-error"><span>{error}</span><button onClick={()=>setError('')}><X size={14}/></button></div>}
+    {tab==='Change history'?<>
+      <div className="coverage-summary monitoring-summary"><div><strong>{changes.length}</strong><span>Detected revisions</span></div><div><strong>{contentCount}</strong><span>Content updates</span></div><div><strong>{metadataCount}</strong><span>Metadata corrections</span></div><div><strong>{changes.filter(x=>x.investigation_checked_at).length}</strong><span>Investigation checks</span></div></div>
+      <div className="coverage-controls">Detection window <select value={sinceHours} onChange={e=>setSinceHours(Number(e.target.value))}><option value={24}>Last 24 hours</option><option value={72}>Last 72 hours</option><option value={168}>Last 7 days</option><option value={720}>Last 30 days</option></select><span>Up to 200 latest revision events</span><span className="monitoring-filter"><label>Type</label><select value={changeKind} onChange={e=>setChangeKind(e.target.value)}><option value="all">All revisions</option><option value="content">Content updates</option><option value="metadata">Metadata corrections</option></select></span></div>
+      <div className="filter-guidance"><b>Signals, not confirmation</b><span>A feed revision records what a publisher's feed changed. It does not independently establish that the underlying event occurred, that a new development happened, or that its newsworthiness changed. Content revisions may trigger investigation; metadata-only corrections do not.</span></div>
+      <div className="panel source-table-panel monitoring-list"><div className="panel-head"><div><h3>Observed feed revisions</h3><p>Before/after values are preserved for audit and later reassessment.</p></div></div>
+        {loading?<div className="source-empty">Loading feed changes…</div>:visibleChanges.length===0?<div className="source-empty"><b>No revisions in this window</b><span>New and changed feed items will appear here after the next polling cycles.</span></div>:visibleChanges.map(item=><article className="monitoring-change" key={item.id}>
+          <div className="monitoring-change-head"><div><span className={'status-pill '+(item.change_type==='content_updated'?'enabled':'paused')}>{item.change_type==='content_updated'?'Content updated':'Metadata updated'}</span><h4>{item.article.title}</h4><small>{item.source.name}{item.source.publisher?' · '+item.source.publisher:''} · {new Date(item.detected_at).toLocaleString()}</small></div><a href={item.article.url} target="_blank" rel="noreferrer">Open source <ArrowUpRight size={13}/></a></div>
+          <div className="monitoring-fields">{item.changed_fields.map(field=><div key={field}><b>{field.replaceAll('_',' ')}</b><div><span>Before</span><p>{displayValue(item.before?.[field])}</p></div><div><span>After</span><p>{displayValue(item.after?.[field])}</p></div></div>)}</div>
+          <div className="monitoring-handoffs"><span>Linked conflicts: <b>{item.conflict_ids.length?item.conflict_ids.map(id=>'#'+id).join(', '):'None'}</b></span><span>Investigation: <b>{handoff(item.investigation_checked_at,item.investigation_conflict_ids||[])}</b></span><span>Development extraction: <b>{handoff(item.development_checked_at,item.development_conflict_ids||[])}</b></span></div>
+        </article>)}
+      </div>
+    </>:<>
+      <div className="coverage-summary monitoring-summary"><div><strong>{proposed.length}</strong><span>Awaiting editor review</span></div><div><strong>{proposed.filter(x=>x.development_type==='decision').length}</strong><span>Proposed decisions</span></div><div><strong>{proposed.filter(x=>x.development_type==='event').length}</strong><span>Proposed events</span></div><div><strong>{proposed.filter(x=>x.articles.length>1).length}</strong><span>Multi-source proposals</span></div></div>
+      <div className="filter-guidance"><b>Human confirmation required</b><span>These are AI-proposed timeline entries, not verified facts. Review the cited reporting and event description before confirming. Confidence is the model's estimate that an item is a distinct development, not proof that it is true.</span></div>
+      <div className="panel source-table-panel monitoring-list"><div className="panel-head"><div><h3>Proposed conflict developments</h3><p>Only proposed items for active or review conflicts are shown.</p></div></div>
+        {loading?<div className="source-empty">Loading proposed developments…</div>:proposed.length===0?<div className="source-empty"><b>No proposals awaiting review</b><span>Material revisions will be evaluated by the background worker and any distinct candidates will appear here.</span></div>:proposed.map(item=><article className="monitoring-proposal" key={item.id}>
+          <div className="monitoring-change-head"><div><span className="status-pill paused">Proposed · not confirmed</span><h4>{item.title}</h4><small>{item.conflict_title} · {item.development_type}{item.occurred_at?' · '+new Date(item.occurred_at).toLocaleString():''}</small></div><span className="monitoring-confidence">{item.confidence===null?'Confidence unavailable':Math.round(item.confidence*100)+'% model confidence'}</span></div>
+          <p>{item.summary}</p>
+          <div className="monitoring-sources">{item.articles.map(article=><a key={article.id} href={article.url} target="_blank" rel="noreferrer"><b>{article.title}</b><span>{article.publisher} · {article.published_at?new Date(article.published_at).toLocaleString():'Date unavailable'}</span></a>)}</div>
+          <div className="monitoring-review-actions"><button className="secondary-action" disabled={busy===item.id} onClick={()=>void decide(item,'rejected')}>Reject proposal</button><button className="primary-action" disabled={busy===item.id} onClick={()=>void decide(item,'confirmed')}><Check size={14}/> Confirm development</button></div>
+        </article>)}
+      </div>
+    </>}
+    <p className="coverage-note">Monitoring preserves feed provenance and separates publisher-reported changes, AI investigation, proposed timeline entries and editor-confirmed developments. Revisions are not counted as new articles or additional media outlets.</p>
+  </section>;
+}
 
 function ConflictWorkspace({tab}:{tab:string}) {
   const [conflicts,setConflicts]=useState<TrackedConflict[]>([]);
@@ -906,9 +985,9 @@ export default function App() {
       <div className="brand"><div className="mark">DO</div><div><strong>The Daily<br/>Obstruction</strong><small>EDITORIAL INTELLIGENCE</small></div></div>
       <label className="section-label">WORKSPACE</label><div className="workspace"><i/> Editorial desk <ChevronDown size={14}/></div>
       <label className="section-label">MONITORING</label>
-      {nav.slice(0,4).map(({label,icon:Icon}) => <button key={label} className={active===label?'nav-link chosen':'nav-link'} onClick={()=>{setActive(label);setSub(nav.find(n=>n.label===label)!.subs[0]);}}><Icon size={17}/>{label}{label==='Conflicts'&&<span className="count">—</span>}</button>)}
+      {nav.slice(0,5).map(({label,icon:Icon}) => <button key={label} className={active===label?'nav-link chosen':'nav-link'} onClick={()=>{setActive(label);setSub(nav.find(n=>n.label===label)!.subs[0]);}}><Icon size={17}/>{label}{label==='Conflicts'&&<span className="count">—</span>}</button>)}
       <label className="section-label later">PUBLISHING</label>
-      {nav.slice(4).map(({label,icon:Icon}) => <button key={label} className={active===label?'nav-link chosen':'nav-link'} onClick={()=>{setActive(label);setSub(nav.find(n=>n.label===label)!.subs[0]);}}><Icon size={17}/>{label}</button>)}
+      {nav.slice(5).map(({label,icon:Icon}) => <button key={label} className={active===label?'nav-link chosen':'nav-link'} onClick={()=>{setActive(label);setSub(nav.find(n=>n.label===label)!.subs[0]);}}><Icon size={17}/>{label}</button>)}
       <div className="sidebar-bottom">
         <button className="nav-link" onClick={()=>{setActive('Settings');setSub('General')}}><Settings2 size={17}/>Settings</button>
         <button className="nav-link"><CircleHelp size={17}/>Documentation</button>
@@ -918,7 +997,7 @@ export default function App() {
     <main>
       <header className="topbar"><div className="crumb">Workspace <span>/</span> {active} <span>/</span> <b>{sub}</b></div><div className="tools"><div className="search"><Search size={15}/><input value={query} onChange={e=>setQuery(e.target.value)} placeholder="Search conflicts, sources..."/></div><span className="badge">DEVELOPMENT</span></div></header>
       <nav className="subnav">{(current?.subs??['General','Preferences']).map(item=><button key={item} className={sub===item?'current':''} onClick={()=>setSub(item)}>{item}</button>)}</nav>
-      {active==='Sources'?(sub==='Filtering rules'?<FilteringRules/>:<SourceManager tab={sub}/>):active==='Conflicts'?<ConflictWorkspace tab={sub}/>:active==='Research'?(sub==='AI investigations'?<InvestigationWorkspace/>:<ResearchWorkspace/>):active==='Editorial'?(sub==='Story drafts'||sub==='Review queue'?<StoryWorkspace tab={sub}/>:<EditorialWorkspace/>):active==='Publications'?<PublicationsWorkspace tab={sub}/>:active==='Dashboard'?<OperationsDashboard/>:active==='Settings'?<NationalEditionSettings/>:<section className="content">
+      {active==='Sources'?(sub==='Filtering rules'?<FilteringRules/>:<SourceManager tab={sub}/>):active==='Monitoring'?<MonitoringWorkspace tab={sub}/>:active==='Conflicts'?<ConflictWorkspace tab={sub}/>:active==='Research'?(sub==='AI investigations'?<InvestigationWorkspace/>:<ResearchWorkspace/>):active==='Editorial'?(sub==='Story drafts'||sub==='Review queue'?<StoryWorkspace tab={sub}/>:<EditorialWorkspace/>):active==='Publications'?<PublicationsWorkspace tab={sub}/>:active==='Dashboard'?<OperationsDashboard/>:active==='Settings'?<NationalEditionSettings/>:<section className="content">
         <div className="heading"><div><div className="eyebrow">MONITORING WORKSPACE <span>•</span> EDITORIAL DESK</div><h1>{active==='Dashboard'?'Good evening.':active}</h1><p>{'Manage '+active.toLowerCase()+' across The Daily Obstruction.'}</p></div><button className="pipeline"><Activity size={15}/> Pipeline status <i/> Initialising</button></div>
         <div className="notice"><Sparkles size={18}/><div><b>Your editorial intelligence workspace</b><p>The monitoring pipeline is being built in stages. Sources can now be connected and their feeds collected automatically.</p></div><button onClick={()=>{setActive('Sources');setSub('All sources')}}>Manage sources <ArrowUpRight size={14}/></button></div>
         <div className="section-head"><div><h2>Monitoring overview</h2><p>Live metrics will appear as ingestion and analysis are enabled.</p></div><span className="period">TODAY <ChevronDown size={13}/></span></div>
