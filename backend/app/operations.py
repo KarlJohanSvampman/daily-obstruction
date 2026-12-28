@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.models import (
-    Conflict, Edition, NewsworthinessAssessment, Source, SourceArticle, Story, WorkerHeartbeat,
+    Conflict, Edition, InvestigationJob, NewsworthinessAssessment, Source, SourceArticle, Story, WorkerHeartbeat,
 )
 
 router = APIRouter(prefix="/operations", tags=["operations"])
@@ -33,6 +33,10 @@ def operations_status(db: Session, now: datetime | None = None) -> dict:
     age = max(0, int((now - last_seen).total_seconds())) if last_seen else None
     worker_state = "unknown" if age is None else ("online" if age <= 90 else "stale")
     latest_edition = db.scalar(select(Edition).order_by(Edition.generated_at.desc()).limit(1))
+    investigations = {
+        state: count(InvestigationJob, InvestigationJob.status == state)
+        for state in ("queued", "running", "completed", "failed")
+    }
     return {
         "generated_at": now.isoformat(),
         "worker": {
@@ -60,7 +64,9 @@ def operations_status(db: Session, now: datetime | None = None) -> dict:
             "published_stories": count(Story, Story.status == "published"),
             "draft_editions": count(Edition, Edition.status == "draft"),
             "published_editions": count(Edition, Edition.status == "published"),
+            "ai_generated_drafts": count(Story, Story.author_name == "AI Editorial Engine"),
         },
+        "investigations": investigations,
         "latest_edition": {
             "id": latest_edition.id,
             "title": latest_edition.title,
