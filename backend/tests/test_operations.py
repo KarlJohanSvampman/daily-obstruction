@@ -67,3 +67,32 @@ def test_operations_status_marks_old_worker_stale_and_keeps_last_error():
     finally:
         db.close()
         engine.dispose()
+
+
+def test_operations_status_reports_investigation_queue_and_ai_draft_counts():
+    from app.models import Conflict, InvestigationJob, Story
+
+    engine, db = make_session()
+    try:
+        conflict = Conflict(title="River allocation dispute", description="A dispute over water allocation.")
+        db.add(conflict)
+        db.flush()
+        db.add_all([
+            InvestigationJob(conflict_id=conflict.id, request_hash="queued", status="queued", input_snapshot={}),
+            InvestigationJob(conflict_id=conflict.id, request_hash="failed", status="failed", input_snapshot={}),
+            Story(conflict_id=conflict.id, headline="AI sourced draft", body_markdown="Draft text",
+                  author_name="AI Editorial Engine", status="draft"),
+            Story(conflict_id=conflict.id, headline="Human draft", body_markdown="Draft text",
+                  author_name="Editor", status="draft"),
+        ])
+        db.commit()
+
+        result = operations_status(db, now=datetime(2026, 12, 16, tzinfo=timezone.utc))
+        assert result["investigations"] == {
+            "queued": 1, "running": 0, "completed": 0, "failed": 1,
+        }
+        assert result["pipeline"]["ai_generated_drafts"] == 1
+        assert result["pipeline"]["draft_stories"] == 2
+    finally:
+        db.close()
+        engine.dispose()
