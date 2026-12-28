@@ -100,7 +100,7 @@ def test_operations_status_reports_investigation_queue_and_ai_draft_counts():
 
 def test_operations_status_marks_article_pipeline_proven_only_after_ai_draft(monkeypatch):
     import app.operations as operations
-    from app.models import Conflict, Source, SourceArticle, Story
+    from app.models import Conflict, ConflictArticle, Source, SourceArticle, Story
 
     monkeypatch.setattr(operations, "provider_status", lambda: {
         "configured": True, "provider": "openai-compatible", "model": "test-model", "message": None,
@@ -108,14 +108,23 @@ def test_operations_status_marks_article_pipeline_proven_only_after_ai_draft(mon
     engine, db = make_session()
     try:
         now = datetime(2026, 12, 16, tzinfo=timezone.utc)
-        source = Source(name="Example News", feed_url="https://example.com/rss", enabled=True)
-        conflict = Conflict(title="Water allocation dispute", description="A dispute over water.")
-        db.add_all([source, conflict])
+        source = Source(name="Example News", publisher="Example Media", feed_url="https://example.com/rss", enabled=True)
+        source_two = Source(name="Second News", publisher="Second Media", feed_url="https://second.example/rss", enabled=True)
+        conflict = Conflict(title="Water allocation dispute", description="A dispute over water.", status="active")
+        db.add_all([source, source_two, conflict])
         db.flush()
         article = SourceArticle(
             source_id=source.id, title="Water allocation decision", canonical_url="https://example.com/story",
         )
-        db.add(article)
+        article_two = SourceArticle(
+            source_id=source_two.id, title="Water allocation decision", canonical_url="https://second.example/story",
+        )
+        db.add_all([article, article_two])
+        db.flush()
+        db.add_all([
+            ConflictArticle(conflict_id=conflict.id, article_id=article.id, match_method="test"),
+            ConflictArticle(conflict_id=conflict.id, article_id=article_two.id, match_method="test"),
+        ])
         db.add(Story(
             conflict_id=conflict.id, headline="AI draft", body_markdown="Evidence-led draft.",
             author_name="AI Editorial Engine", status="draft",
@@ -125,12 +134,20 @@ def test_operations_status_marks_article_pipeline_proven_only_after_ai_draft(mon
         ))
         db.commit()
 
+        source_two.publisher = "Example Media"
+        db.commit()
+        same_publisher_result = operations.operations_status(db, now=now)
+        assert same_publisher_result["readiness"]["checks"]["multi_publisher_conflict_available"] is False
+
+        source_two.publisher = "Second Media"
+        db.commit()
         result = operations.operations_status(db, now=now)
         assert result["readiness"]["status"] == "proven"
         assert result["readiness"]["article_generation_proven"] is True
         assert result["readiness"]["blockers"] == []
         assert result["readiness"]["ai_generated_drafts"] == 1
         assert result["readiness"]["last_ai_draft_at"] is not None
+        assert result["readiness"]["checks"]["multi_publisher_conflict_available"] is True
     finally:
         db.close()
         engine.dispose()
@@ -150,6 +167,8 @@ def test_operations_status_explains_blockers_before_pipeline_can_run(monkeypatch
         assert "ai_provider_configured" in result["readiness"]["blockers"]
         assert "worker_online" in result["readiness"]["blockers"]
         assert "enabled_feeds_available" in result["readiness"]["blockers"]
+        assert "news_articles_collected" in result["readiness"]["blockers"]
+        assert "multi_publisher_conflict_available" in result["readiness"]["blockers"]
     finally:
         db.close()
         engine.dispose()

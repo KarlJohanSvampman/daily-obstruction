@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 from app.core.database import get_db
 from app.investigation import provider_status
 from app.models import (
-    Conflict, Edition, InvestigationJob, NewsworthinessAssessment, Source, SourceArticle, Story, WorkerHeartbeat,
+    Conflict, ConflictArticle, Edition, InvestigationJob, NewsworthinessAssessment, Source, SourceArticle, Story, WorkerHeartbeat,
 )
 
 router = APIRouter(prefix="/operations", tags=["operations"])
@@ -43,12 +43,23 @@ def operations_status(db: Session, now: datetime | None = None) -> dict:
         select(func.max(Story.created_at)).where(Story.author_name == "AI Editorial Engine")
     )
     ai_provider = provider_status()
+    multi_publisher_conflict = db.scalar(
+        select(Conflict.id)
+        .join(ConflictArticle, ConflictArticle.conflict_id == Conflict.id)
+        .join(SourceArticle, SourceArticle.id == ConflictArticle.article_id)
+        .join(Source, Source.id == SourceArticle.source_id)
+        .where(Conflict.status.in_(["active", "review"]))
+        .group_by(Conflict.id)
+        .having(func.count(func.distinct(func.coalesce(func.nullif(Source.publisher, ""), Source.name))) >= 2)
+        .limit(1)
+    )
     readiness_checks = {
         "ai_provider_configured": bool(ai_provider["configured"]),
         "worker_online": worker_state == "online",
         "enabled_feeds_available": enabled_sources > 0,
         "news_articles_collected": (count(SourceArticle) or 0) > 0,
-        "active_conflicts_available": (count(Conflict, Conflict.status == "active") or 0) > 0,
+        "active_conflicts_available": (count(Conflict, Conflict.status.in_(["active", "review"])) or 0) > 0,
+        "multi_publisher_conflict_available": multi_publisher_conflict is not None,
     }
     readiness_blockers = [name for name, passed in readiness_checks.items() if not passed]
     pipeline_ready = not readiness_blockers
