@@ -96,3 +96,60 @@ def test_operations_status_reports_investigation_queue_and_ai_draft_counts():
     finally:
         db.close()
         engine.dispose()
+
+
+def test_operations_status_marks_article_pipeline_proven_only_after_ai_draft(monkeypatch):
+    import app.operations as operations
+    from app.models import Conflict, Source, SourceArticle, Story
+
+    monkeypatch.setattr(operations, "provider_status", lambda: {
+        "configured": True, "provider": "openai-compatible", "model": "test-model", "message": None,
+    })
+    engine, db = make_session()
+    try:
+        now = datetime(2026, 12, 16, tzinfo=timezone.utc)
+        source = Source(name="Example News", feed_url="https://example.com/rss", enabled=True)
+        conflict = Conflict(title="Water allocation dispute", description="A dispute over water.")
+        db.add_all([source, conflict])
+        db.flush()
+        article = SourceArticle(
+            source_id=source.id, title="Water allocation decision", canonical_url="https://example.com/story",
+        )
+        db.add(article)
+        db.add(Story(
+            conflict_id=conflict.id, headline="AI draft", body_markdown="Evidence-led draft.",
+            author_name="AI Editorial Engine", status="draft",
+        ))
+        db.add(WorkerHeartbeat(
+            worker_name="rss-worker", last_seen_at=now, last_success_at=now, metrics={},
+        ))
+        db.commit()
+
+        result = operations.operations_status(db, now=now)
+        assert result["readiness"]["status"] == "proven"
+        assert result["readiness"]["article_generation_proven"] is True
+        assert result["readiness"]["blockers"] == []
+        assert result["readiness"]["ai_generated_drafts"] == 1
+        assert result["readiness"]["last_ai_draft_at"] is not None
+    finally:
+        db.close()
+        engine.dispose()
+
+
+def test_operations_status_explains_blockers_before_pipeline_can_run(monkeypatch):
+    import app.operations as operations
+
+    monkeypatch.setattr(operations, "provider_status", lambda: {
+        "configured": False, "provider": None, "model": None, "message": "Configure AI provider.",
+    })
+    engine, db = make_session()
+    try:
+        result = operations.operations_status(db, now=datetime(2026, 12, 16, tzinfo=timezone.utc))
+        assert result["readiness"]["status"] == "blocked"
+        assert result["readiness"]["article_generation_proven"] is False
+        assert "ai_provider_configured" in result["readiness"]["blockers"]
+        assert "worker_online" in result["readiness"]["blockers"]
+        assert "enabled_feeds_available" in result["readiness"]["blockers"]
+    finally:
+        db.close()
+        engine.dispose()

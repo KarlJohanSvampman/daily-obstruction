@@ -5,6 +5,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
+from app.investigation import provider_status
 from app.models import (
     Conflict, Edition, InvestigationJob, NewsworthinessAssessment, Source, SourceArticle, Story, WorkerHeartbeat,
 )
@@ -37,6 +38,21 @@ def operations_status(db: Session, now: datetime | None = None) -> dict:
         state: count(InvestigationJob, InvestigationJob.status == state)
         for state in ("queued", "running", "completed", "failed")
     }
+    ai_draft_count = count(Story, Story.author_name == "AI Editorial Engine")
+    last_ai_draft_at = db.scalar(
+        select(func.max(Story.created_at)).where(Story.author_name == "AI Editorial Engine")
+    )
+    ai_provider = provider_status()
+    readiness_checks = {
+        "ai_provider_configured": bool(ai_provider["configured"]),
+        "worker_online": worker_state == "online",
+        "enabled_feeds_available": enabled_sources > 0,
+        "news_articles_collected": (count(SourceArticle) or 0) > 0,
+        "active_conflicts_available": (count(Conflict, Conflict.status == "active") or 0) > 0,
+    }
+    readiness_blockers = [name for name, passed in readiness_checks.items() if not passed]
+    pipeline_ready = not readiness_blockers
+    article_generation_proven = ai_draft_count > 0
     return {
         "generated_at": now.isoformat(),
         "worker": {
@@ -67,6 +83,17 @@ def operations_status(db: Session, now: datetime | None = None) -> dict:
             "ai_generated_drafts": count(Story, Story.author_name == "AI Editorial Engine"),
         },
         "investigations": investigations,
+        "readiness": {
+            "status": "proven" if article_generation_proven else ("ready_for_first_draft" if pipeline_ready else "blocked"),
+            "current_readiness": pipeline_ready,
+            "checks": readiness_checks,
+            "blockers": readiness_blockers,
+            "article_generation_proven": article_generation_proven,
+            "ai_generated_drafts": ai_draft_count,
+            "last_ai_draft_at": _utc(last_ai_draft_at).isoformat() if last_ai_draft_at else None,
+            "provider": ai_provider,
+            "note": "A generated draft proves the AI handoff only; live-feed quality and editorial suitability still require review.",
+        },
         "latest_edition": {
             "id": latest_edition.id,
             "title": latest_edition.title,
