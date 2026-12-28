@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 from app.core.database import get_db
 from app.investigation import provider_status
 from app.models import (
-    Conflict, Edition, InvestigationJob, NewsworthinessAssessment, Source, SourceArticle, Story, WorkerHeartbeat,
+    Conflict, ConflictArticle, Edition, InvestigationJob, NewsworthinessAssessment, Source, SourceArticle, Story, WorkerHeartbeat,
 )
 
 router = APIRouter(prefix="/operations", tags=["operations"])
