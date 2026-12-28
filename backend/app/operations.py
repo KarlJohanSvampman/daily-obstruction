@@ -50,7 +50,7 @@ def operations_status(db: Session, now: datetime | None = None) -> dict:
         .join(Source, Source.id == SourceArticle.source_id)
         .where(Conflict.status.in_(["active", "review"]))
         .group_by(Conflict.id)
-        .having(func.count(func.distinct(func.coalesce(Source.publisher, Source.name))) >= 2)
+        .having(func.count(func.distinct(func.coalesce(func.nullif(Source.publisher, ""), Source.name))) >= 2)
         .limit(1)
     )
     readiness_checks = {
