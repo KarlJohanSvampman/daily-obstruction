@@ -100,7 +100,7 @@ def test_operations_status_reports_investigation_queue_and_ai_draft_counts():
 
 def test_operations_status_marks_article_pipeline_proven_only_after_ai_draft(monkeypatch):
     import app.operations as operations
-    from app.models import Conflict, Source, SourceArticle, Story
+    from app.models import Conflict, ConflictArticle, Source, SourceArticle, Story
 
     monkeypatch.setattr(operations, "provider_status", lambda: {
         "configured": True, "provider": "openai-compatible", "model": "test-model", "message": None,
