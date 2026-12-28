@@ -263,6 +263,84 @@ def test_completed_investigation_automatically_creates_sourced_story_draft(inves
 
 
 
+
+def test_feed_articles_discover_conflict_and_produce_editorial_draft(investigation_client, monkeypatch):
+    """Exercise the handoff from already-ingested feed items through discovery to a sourced draft."""
+    from app import investigation
+    from app.conflicts import auto_discover_conflicts
+    from app.models import Story, StorySource
+
+    monkeypatch.setattr(investigation, "provider_status", lambda: {
+        "configured": False, "provider": None, "model": None, "message": "Test discovery fallback.",
+    })
+    conflict_id, profile_id = investigation_client.test_ids
+
+    with investigation_client.test_session() as db:
+        first_source = db.query(Source).filter_by(name="Example").one()
+        second_source = Source(
+            name="Second Outlet", publisher="Second Publisher",
+            feed_url="https://second.test/feed.xml", language="en",
+        )
+        db.add(second_source)
+        db.flush()
+        first_article = SourceArticle(
+            source_id=first_source.id,
+            title="Council approves contested river allocation plan",
+            canonical_url="https://example.test/river-plan",
+            summary="The council approves a river allocation plan amid objections from residents.",
+            published_at=datetime.now(timezone.utc),
+        )
+        second_article = SourceArticle(
+            source_id=second_source.id,
+            title="Residents challenge council river allocation plan",
+            canonical_url="https://second.test/river-plan",
+            summary="Residents challenge the council's river allocation plan and its consequences.",
+            published_at=datetime.now(timezone.utc),
+        )
+        db.add_all([first_article, second_article])
+        db.commit()
+
+        discovered = auto_discover_conflicts(db)
+        assert discovered == 1
+        provisional = db.query(Conflict).filter(Conflict.status == "review").one()
+        job = db.query(InvestigationJob).filter_by(
+            conflict_id=provisional.id, profile_id=profile_id,
+        ).one()
+        assert job.status == "queued"
+        assert len(job.input_snapshot["articles"]) == 2
+
+        class DraftProvider:
+            def analyze(self, snapshot):
+                return validate_analysis({
+                    "summary": "Two independent reports describe a consequential local dispute.",
+                    "claims": [], "omissions": ["The primary decision record is not yet available."],
+                    "perspectives": ["The council and affected residents are both represented in the feed coverage."],
+                    "research_tasks": [], "uncertainties": ["The legal basis remains unverified."],
+                    "newsworthiness": {"score": 62, "rationale": "The dispute may affect local water allocation."},
+                    "article_draft": {
+                        "headline": "The river allocation dispute, explained",
+                        "dek": "Two reports point to a contested council decision.",
+                        "editorial_angle": "Separate the council's stated action from unresolved consequences.",
+                        "body_markdown": "## What happened\\n\\n" + (
+                            "The monitored reports describe a council plan and objections from residents. "
+                            "The available feed material does not establish the plan's legal basis or full effects. "
+                        ) * 4,
+                        "source_article_ids": [item["id"] for item in snapshot["articles"]],
+                        "research_evidence_ids": [],
+                    },
+                }, snapshot)
+
+        process_one_job(db, DraftProvider(), job)
+        db.refresh(job)
+        assert job.status == "completed"
+        assert job.result["generated_article"]["status"] == "draft"
+        assert job.result["generated_article"]["editorial_review_required"] is True
+        story = db.get(Story, job.result["generated_article"]["story_id"])
+        assert story is not None
+        assert story.status == "draft"
+        assert story.author_name == "AI Editorial Engine"
+        assert db.query(StorySource).filter_by(story_id=story.id).count() == 2
+
 def test_investigation_executes_named_research_tasks_before_saving_result(investigation_client, monkeypatch):
     from app import institutional_sources
     calls = []
