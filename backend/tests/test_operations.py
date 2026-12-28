@@ -134,6 +134,13 @@ def test_operations_status_marks_article_pipeline_proven_only_after_ai_draft(mon
         ))
         db.commit()
 
+        source_two.publisher = "Example Media"
+        db.commit()
+        same_publisher_result = operations.operations_status(db, now=now)
+        assert same_publisher_result["readiness"]["checks"]["multi_publisher_conflict_available"] is False
+
+        source_two.publisher = "Second Media"
+        db.commit()
         result = operations.operations_status(db, now=now)
         assert result["readiness"]["status"] == "proven"
         assert result["readiness"]["article_generation_proven"] is True
