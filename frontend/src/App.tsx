@@ -930,6 +930,14 @@ function OperationsDashboard() {
     {error&&<div className="notice"><ShieldAlert size={18}/><div><b>Could not refresh system status</b><p>{error}</p></div><button onClick={()=>void load()}>Retry</button></div>}
     <div className="section-head"><div><h2>Pipeline overview</h2><p>Counts reflect the current database, not total real-world media coverage.</p></div><span className="period">{updated?'UPDATED '+updated.toLocaleTimeString():'LOADING'}</span></div>
     <div className="metrics">{cards.map(([label,value,note])=><div className="metric" key={label}><div>{label}<Activity size={17}/></div><strong>{value}</strong><small>{note}</small></div>)}</div>
+    <div className="panel pipeline-readiness">
+      <div className="panel-head"><div><h3>Automatic article generation</h3><p>Readiness of the live news-to-editorial-draft pipeline</p></div><span className={'ops-indicator '+(data?.readiness?.status==='proven'?'online':data?.readiness?.status==='blocked'?'stale':'unknown')}/></div>
+      <div className="ops-status-row"><div><b>{data?.readiness?.status==='proven'?'Article generation proven':data?.readiness?.status==='ready_for_first_draft'?'Ready for first AI draft':'Pipeline not ready'}</b><small>{data?.readiness?.article_generation_proven?'At least one AI-generated draft exists in this installation.':'The system has not yet proven the complete article-generation handoff.'}</small></div></div>
+      <div className="ops-detail-grid">{Object.entries(data?.readiness?.checks||{}).map(([key,value])=><div key={key}><small>{key.replaceAll('_',' ')}</small><b>{value?'Ready':'Missing'}</b></div>)}</div>
+      {data?.readiness?.blockers?.length>0&&<div className="ops-error"><b>Blocking requirements</b><p>{data.readiness.blockers.map((item:string)=>item.replaceAll('_',' ')).join(', ')}</p></div>}
+      <small>{data?.readiness?.ai_generated_drafts??0} AI drafts · Last generated: {data?.readiness?.last_ai_draft_at?new Date(data.readiness.last_ai_draft_at).toLocaleString():'never'}</small>
+      <p className="muted">{data?.readiness?.note||'Waiting for operational status.'}</p>
+    </div>
     <div className="columns">
       <div className="panel"><div className="panel-head"><div><h3>Background worker</h3><p>Feed polling and scheduled edition generation</p></div><Activity size={16}/></div>
         <div className="ops-status-row"><span className={'ops-indicator '+(worker?.status||'unknown')}/><div><b>{workerLabel}</b><small>{worker?.last_seen_at?'Last heartbeat '+new Date(worker.last_seen_at).toLocaleString():'No heartbeat has been recorded yet.'}</small></div></div>
