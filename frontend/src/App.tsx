@@ -933,8 +933,8 @@ function OperationsDashboard() {
     <div className="panel pipeline-readiness">
       <div className="panel-head"><div><h3>Automatic article generation</h3><p>Readiness of the live news-to-editorial-draft pipeline</p></div><span className={'ops-indicator '+(data?.readiness?.status==='proven'?'online':data?.readiness?.status==='blocked'?'stale':'unknown')}/></div>
       <div className="ops-status-row"><div><b>{data?.readiness?.status==='proven'?'Article generation proven':data?.readiness?.status==='ready_for_first_draft'?'Ready for first AI draft':'Pipeline not ready'}</b><small>{data?.readiness?.article_generation_proven?'At least one AI-generated draft exists in this installation.':'The system has not yet proven the complete article-generation handoff.'}</small></div></div>
-      <div className="ops-detail-grid">{Object.entries(data?.readiness?.checks||{}).map(([key,value])=><div key={key}><small>{key.replaceAll('_',' ')}</small><b>{value?'Ready':'Missing'}</b></div>)}</div>
-      {data?.readiness?.blockers?.length>0&&<div className="ops-error"><b>Blocking requirements</b><p>{data.readiness.blockers.map((item:string)=>item.replaceAll('_',' ')).join(', ')}</p></div>}
+      <div className="ops-detail-grid">{Object.entries(data?.readiness?.checks||{}).map(([key,value])=><div key={key}><small>{key.replace(/_/g,' ')}</small><b>{value?'Ready':'Missing'}</b></div>)}</div>
+      {data?.readiness?.blockers?.length>0&&<div className="ops-error"><b>Blocking requirements</b><p>{data.readiness.blockers.map((item:string)=>item.replace(/_/g,' ')).join(', ')}</p></div>}
       <small>{data?.readiness?.ai_generated_drafts??0} AI drafts · Last generated: {data?.readiness?.last_ai_draft_at?new Date(data.readiness.last_ai_draft_at).toLocaleString():'never'}</small>
       <p className="muted">{data?.readiness?.note||'Waiting for operational status.'}</p>
     </div>
