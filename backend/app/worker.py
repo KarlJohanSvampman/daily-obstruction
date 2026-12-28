@@ -174,7 +174,7 @@ def run_once() -> dict:
     """Run one worker cycle and persist its result, making failures observable."""
     started = perf_counter()
     cycle_started_at = datetime.now(timezone.utc)
-    metrics = {"sources_polled": 0, "article_updates_detected": 0, "change_investigations_queued": 0, "change_development_events_checked": 0, "change_developments_proposed": 0, "provisional_conflicts_discovered": 0, "developments_proposed": 0, "media_attention_snapshots_refreshed": 0, "editions_generated": 0, "investigations_processed": 0, "institutional_sources_refreshed": 0}
+    metrics = {"sources_polled": 0, "article_updates_detected": 0, "change_investigations_queued": 0, "change_development_events_checked": 0, "change_developments_proposed": 0, "provisional_conflicts_discovered": 0, "developments_proposed": 0, "media_attention_snapshots_refreshed": 0, "editions_generated": 0, "investigations_processed": 0, "article_drafts_created": 0, "article_drafts_updated": 0, "article_drafts_not_updated": 0, "institutional_sources_refreshed": 0}
     try:
         metrics["sources_polled"] = poll_due_sources()
         with SessionLocal() as db:
@@ -195,6 +195,24 @@ def run_once() -> dict:
         metrics["editions_generated"] = generate_scheduled_editions()
         metrics["institutional_sources_refreshed"] = refresh_due_institutional_sources()
         metrics["investigations_processed"] = process_queued_investigations()
+        # Report actual editorial output, not merely the number of AI jobs run.
+        # This makes the news-to-article handoff observable in the dashboard.
+        with SessionLocal() as db:
+            completed_jobs = db.scalars(
+                select(InvestigationJob).where(
+                    InvestigationJob.status == "completed",
+                    InvestigationJob.completed_at >= cycle_started_at,
+                )
+            ).all()
+            for job in completed_jobs:
+                generated = (job.result or {}).get("generated_article") or {}
+                action = generated.get("action")
+                if action == "created":
+                    metrics["article_drafts_created"] += 1
+                elif action == "updated":
+                    metrics["article_drafts_updated"] += 1
+                elif action == "not_updated":
+                    metrics["article_drafts_not_updated"] += 1
         record_worker_heartbeat(
             last_success=True,
             cycle_duration_seconds=perf_counter() - started,
