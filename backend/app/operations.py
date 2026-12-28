@@ -40,7 +40,7 @@ def operations_status(db: Session, now: datetime | None = None) -> dict:
     }
     ai_draft_count = count(Story, Story.author_name == "AI Editorial Engine")
     last_ai_draft_at = db.scalar(
-        select(func.max(Story.updated_at)).where(Story.author_name == "AI Editorial Engine")
+        select(func.max(Story.created_at)).where(Story.author_name == "AI Editorial Engine")
     )
     ai_provider = provider_status()
     readiness_checks = {
@@ -52,7 +52,7 @@ def operations_status(db: Session, now: datetime | None = None) -> dict:
     }
     readiness_blockers = [name for name, passed in readiness_checks.items() if not passed]
     pipeline_ready = not readiness_blockers
-    article_generation_proven = pipeline_ready and ai_draft_count > 0
+    article_generation_proven = ai_draft_count > 0
     return {
         "generated_at": now.isoformat(),
         "worker": {
@@ -85,6 +85,7 @@ def operations_status(db: Session, now: datetime | None = None) -> dict:
         "investigations": investigations,
         "readiness": {
             "status": "proven" if article_generation_proven else ("ready_for_first_draft" if pipeline_ready else "blocked"),
+            "current_readiness": pipeline_ready,
             "checks": readiness_checks,
             "blockers": readiness_blockers,
             "article_generation_proven": article_generation_proven,
