@@ -64,6 +64,13 @@ def test_diagnostic_requires_a_traceable_ai_draft_linked_to_two_publishers(monke
         assert report["status"] == "not_yet_verified"
         assert report["checks"]["sourced_ai_draft_from_multiple_publishers"] is False
         assert "sourced_ai_draft_from_multiple_publishers" in report["blockers"]
+
+        second.publisher = "Second Media"
+        conflict.status = "closed"
+        db.commit()
+        report = build_pipeline_diagnostic(db, now=now)
+        assert report["status"] == "not_yet_verified"
+        assert report["checks"]["sourced_ai_draft_from_multiple_publishers"] is False
     finally:
         db.close()
         engine.dispose()
