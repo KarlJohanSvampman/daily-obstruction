@@ -1,0 +1,83 @@
+from datetime import datetime, timezone
+
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
+from sqlalchemy.pool import StaticPool
+
+from app.core.database import Base
+from app.models import Conflict, ConflictArticle, Source, SourceArticle, Story, StorySource, WorkerHeartbeat
+from app.pipeline_diagnostic import build_pipeline_diagnostic
+
+
+def make_session():
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(bind=engine)
+    return engine, Session(engine)
+
+
+def test_diagnostic_requires_a_traceable_ai_draft_linked_to_two_publishers(monkeypatch):
+    import app.pipeline_diagnostic as diagnostic
+
+    monkeypatch.setattr(diagnostic, "provider_status", lambda: {"configured": True})
+    engine, db = make_session()
+    try:
+        now = datetime(2026, 12, 29, 12, tzinfo=timezone.utc)
+        first = Source(name="First outlet", publisher="First Media", feed_url="https://first.test/rss",
+                       enabled=True, last_success_at=now)
+        second = Source(name="Second outlet", publisher="Second Media", feed_url="https://second.test/rss",
+                        enabled=True, last_success_at=now)
+        conflict = Conflict(title="River allocation dispute", description="A contested allocation decision.",
+                            status="active")
+        db.add_all([first, second, conflict])
+        db.flush()
+        article_one = SourceArticle(source_id=first.id, title="Council river plan",
+                                    canonical_url="https://first.test/story")
+        article_two = SourceArticle(source_id=second.id, title="Residents challenge river plan",
+                                    canonical_url="https://second.test/story")
+        db.add_all([article_one, article_two])
+        db.flush()
+        db.add_all([
+            ConflictArticle(conflict_id=conflict.id, article_id=article_one.id, match_method="test"),
+            ConflictArticle(conflict_id=conflict.id, article_id=article_two.id, match_method="test"),
+        ])
+        story = Story(conflict_id=conflict.id, headline="AI draft", body_markdown="Evidence-led draft.",
+                      author_name="AI Editorial Engine", status="draft")
+        db.add(story)
+        db.flush()
+        db.add_all([
+            StorySource(story_id=story.id, source_article_id=article_one.id),
+            StorySource(story_id=story.id, source_article_id=article_two.id),
+            WorkerHeartbeat(worker_name="rss-worker", last_seen_at=now, last_success_at=now, metrics={}),
+        ])
+        db.commit()
+
+        report = build_pipeline_diagnostic(db, now=now)
+        assert report["status"] == "verified_sourced_draft_exists"
+        assert report["sourced_ai_drafts_with_two_publishers"] == 1
+        assert report["blockers"] == []
+
+        second.publisher = "First Media"
+        db.commit()
+        report = build_pipeline_diagnostic(db, now=now)
+        assert report["status"] == "not_yet_verified"
+        assert report["checks"]["sourced_ai_draft_from_multiple_publishers"] is False
+        assert "sourced_ai_draft_from_multiple_publishers" in report["blockers"]
+    finally:
+        db.close()
+        engine.dispose()
+
+
+def test_diagnostic_does_not_claim_verification_without_worker_or_feed_success(monkeypatch):
+    import app.pipeline_diagnostic as diagnostic
+
+    monkeypatch.setattr(diagnostic, "provider_status", lambda: {"configured": False})
+    engine, db = make_session()
+    try:
+        report = build_pipeline_diagnostic(db, now=datetime(2026, 12, 29, 12, tzinfo=timezone.utc))
+        assert report["status"] == "not_yet_verified"
+        assert report["checks"]["worker_online"] is False
+        assert report["checks"]["at_least_one_feed_fetched_successfully"] is False
+        assert report["safety"].startswith("Read-only")
+    finally:
+        db.close()
+        engine.dispose()
