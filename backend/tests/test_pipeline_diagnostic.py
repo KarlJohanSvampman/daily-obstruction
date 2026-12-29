@@ -45,8 +45,10 @@ def test_diagnostic_requires_a_traceable_ai_draft_linked_to_two_publishers(monke
         db.add(story)
         db.flush()
         db.add_all([
-            StorySource(story_id=story.id, source_article_id=article_one.id),
-            StorySource(story_id=story.id, source_article_id=article_two.id),
+            StorySource(story_id=story.id, source_article_id=article_one.id,
+                        source_label="First outlet", source_url=article_one.canonical_url),
+            StorySource(story_id=story.id, source_article_id=article_two.id,
+                        source_label="Second outlet", source_url=article_two.canonical_url),
             WorkerHeartbeat(worker_name="rss-worker", last_seen_at=now, last_success_at=now, metrics={}),
         ])
         db.commit()
