@@ -1,0 +1,123 @@
+"""Read-only acceptance report for the live news-to-draft pipeline.
+
+Run inside the backend container with:
+    python -m app.pipeline_diagnostic
+
+This command does not fetch feeds, call the AI provider, enqueue jobs, or publish content.
+"""
+import json
+from datetime import datetime, timezone
+
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from app.core.database import SessionLocal
+from app.investigation import provider_status
+from app.models import (
+    Conflict, ConflictArticle, Source, SourceArticle, Story, StorySource, WorkerHeartbeat,
+)
+
+
+def build_pipeline_diagnostic(db: Session, now: datetime | None = None) -> dict:
+    now = now or datetime.now(timezone.utc)
+    heartbeat = db.scalar(
+        select(WorkerHeartbeat).where(WorkerHeartbeat.worker_name == "rss-worker")
+    )
+    last_seen = heartbeat.last_seen_at if heartbeat else None
+    if last_seen is not None and last_seen.tzinfo is None:
+        last_seen = last_seen.replace(tzinfo=timezone.utc)
+    heartbeat_age = max(0, int((now - last_seen).total_seconds())) if last_seen else None
+    worker_online = heartbeat_age is not None and heartbeat_age <= 90
+
+    enabled_feeds = db.scalar(
+        select(func.count()).select_from(Source).where(Source.enabled.is_(True))
+    ) or 0
+    successful_feeds = db.scalar(
+        select(func.count()).select_from(Source).where(
+            Source.enabled.is_(True), Source.last_success_at.is_not(None)
+        )
+    ) or 0
+    feed_errors = db.scalar(
+        select(func.count()).select_from(Source).where(
+            Source.enabled.is_(True), Source.last_error.is_not(None)
+        )
+    ) or 0
+    article_count = db.scalar(select(func.count()).select_from(SourceArticle)) or 0
+
+    multi_publisher_conflicts = db.scalar(
+        select(func.count()).select_from(
+            select(Conflict.id)
+            .join(ConflictArticle, ConflictArticle.conflict_id == Conflict.id)
+            .join(SourceArticle, SourceArticle.id == ConflictArticle.article_id)
+            .join(Source, Source.id == SourceArticle.source_id)
+            .where(Conflict.status.in_(["active", "review"]))
+            .group_by(Conflict.id)
+            .having(func.count(func.distinct(
+                func.coalesce(func.nullif(Source.publisher, ""), Source.name)
+            )) >= 2)
+            .subquery()
+        )
+    ) or 0
+
+    sourced_ai_drafts = db.scalar(
+        select(func.count()).select_from(
+            select(Story.id)
+            .join(StorySource, StorySource.story_id == Story.id)
+            .join(SourceArticle, SourceArticle.id == StorySource.source_article_id)
+            .join(Source, Source.id == SourceArticle.source_id)
+            .where(
+                Story.author_name == "AI Editorial Engine",
+                Story.status == "draft",
+            )
+            .group_by(Story.id)
+            .having(
+                func.count(func.distinct(SourceArticle.id)) >= 2,
+                func.count(func.distinct(
+                    func.coalesce(func.nullif(Source.publisher, ""), Source.name)
+                )) >= 2,
+            )
+            .subquery()
+        )
+    ) or 0
+
+    checks = {
+        "ai_provider_configured": bool(provider_status()["configured"]),
+        "worker_online": worker_online,
+        "enabled_feeds_available": enabled_feeds > 0,
+        "at_least_one_feed_fetched_successfully": successful_feeds > 0,
+        "articles_collected": article_count > 0,
+        "multi_publisher_conflict_available": multi_publisher_conflicts > 0,
+        "sourced_ai_draft_from_multiple_publishers": sourced_ai_drafts > 0,
+    }
+    blockers = [name for name, passed in checks.items() if not passed]
+    return {
+        "generated_at": now.isoformat(),
+        "status": "verified_sourced_draft_exists" if not blockers else "not_yet_verified",
+        "checks": checks,
+        "blockers": blockers,
+        "worker": {
+            "status": "online" if worker_online else ("stale" if heartbeat else "unknown"),
+            "seconds_since_heartbeat": heartbeat_age,
+            "last_error": heartbeat.last_error if heartbeat else None,
+            "last_metrics": heartbeat.metrics if heartbeat else {},
+        },
+        "feeds": {
+            "enabled": enabled_feeds,
+            "successful_at_least_once": successful_feeds,
+            "currently_with_errors": feed_errors,
+        },
+        "articles_collected": article_count,
+        "multi_publisher_conflicts": multi_publisher_conflicts,
+        "sourced_ai_drafts_with_two_publishers": sourced_ai_drafts,
+        "safety": "Read-only diagnostic. It does not fetch, enqueue, call AI, edit drafts, or publish.",
+    }
+
+
+def main() -> None:
+    with SessionLocal() as db:
+        report = build_pipeline_diagnostic(db)
+    print(json.dumps(report, indent=2, ensure_ascii=False, default=str))
+
+
+if __name__ == "__main__":
+    main()
