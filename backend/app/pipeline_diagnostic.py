@@ -32,11 +32,20 @@ def build_pipeline_diagnostic(db: Session, now: datetime | None = None) -> dict:
     enabled_feeds = db.scalar(
         select(func.count()).select_from(Source).where(Source.enabled.is_(True))
     ) or 0
-    successful_feeds = db.scalar(
-        select(func.count()).select_from(Source).where(
-            Source.enabled.is_(True), Source.last_success_at.is_not(None)
-        )
-    ) or 0
+    feed_rows = db.scalars(
+        select(Source).where(Source.enabled.is_(True))
+    ).all()
+    successful_feeds = sum(1 for source in feed_rows if source.last_success_at is not None)
+    recent_successful_feeds = 0
+    for source in feed_rows:
+        last_success = source.last_success_at
+        if last_success is None:
+            continue
+        if last_success.tzinfo is None:
+            last_success = last_success.replace(tzinfo=timezone.utc)
+        freshness_minutes = max(60, source.polling_interval_minutes * 2)
+        if (now - last_success).total_seconds() <= freshness_minutes * 60:
+            recent_successful_feeds += 1
     feed_errors = db.scalar(
         select(func.count()).select_from(Source).where(
             Source.enabled.is_(True), Source.last_error.is_not(None)
@@ -86,7 +95,7 @@ def build_pipeline_diagnostic(db: Session, now: datetime | None = None) -> dict:
         "ai_provider_configured": bool(provider_status()["configured"]),
         "worker_online": worker_online,
         "enabled_feeds_available": enabled_feeds > 0,
-        "at_least_one_feed_fetched_successfully": successful_feeds > 0,
+        "at_least_one_feed_fetched_recently": recent_successful_feeds > 0,
         "articles_collected": article_count > 0,
         "multi_publisher_conflict_available": multi_publisher_conflicts > 0,
         "sourced_ai_draft_from_multiple_publishers": sourced_ai_drafts > 0,
@@ -106,6 +115,7 @@ def build_pipeline_diagnostic(db: Session, now: datetime | None = None) -> dict:
         "feeds": {
             "enabled": enabled_feeds,
             "successful_at_least_once": successful_feeds,
+            "successful_recently": recent_successful_feeds,
             "currently_with_errors": feed_errors,
         },
         "articles_collected": article_count,
