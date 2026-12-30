@@ -55,7 +55,7 @@ def test_diagnostic_requires_a_traceable_ai_draft_linked_to_two_publishers(monke
 
         report = build_pipeline_diagnostic(db, now=now)
         assert report["status"] == "verified_sourced_draft_exists"
-        assert report["sourced_ai_drafts_with_two_publishers"] == 1
+        assert report["sourced_ai_drafts_for_active_conflicts_with_two_publishers"] == 1
         assert report["blockers"] == []
 
         second.publisher = "First Media"
