@@ -62,12 +62,14 @@ def build_pipeline_diagnostic(db: Session, now: datetime | None = None) -> dict:
     sourced_ai_drafts = db.scalar(
         select(func.count()).select_from(
             select(Story.id)
+            .join(Conflict, Conflict.id == Story.conflict_id)
             .join(StorySource, StorySource.story_id == Story.id)
             .join(SourceArticle, SourceArticle.id == StorySource.source_article_id)
             .join(Source, Source.id == SourceArticle.source_id)
             .where(
                 Story.author_name == "AI Editorial Engine",
                 Story.status == "draft",
+                Conflict.status.in_(["active", "review"]),
             )
             .group_by(Story.id)
             .having(
@@ -108,7 +110,7 @@ def build_pipeline_diagnostic(db: Session, now: datetime | None = None) -> dict:
         },
         "articles_collected": article_count,
         "multi_publisher_conflicts": multi_publisher_conflicts,
-        "sourced_ai_drafts_with_two_publishers": sourced_ai_drafts,
+        "sourced_ai_drafts_for_active_conflicts_with_two_publishers": sourced_ai_drafts,
         "safety": "Read-only diagnostic. It does not fetch, enqueue, call AI, edit drafts, or publish.",
     }
 
