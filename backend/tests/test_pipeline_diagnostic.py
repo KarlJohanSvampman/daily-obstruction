@@ -85,8 +85,36 @@ def test_diagnostic_does_not_claim_verification_without_worker_or_feed_success(m
         report = build_pipeline_diagnostic(db, now=datetime(2026, 12, 29, 12, tzinfo=timezone.utc))
         assert report["status"] == "not_yet_verified"
         assert report["checks"]["worker_online"] is False
-        assert report["checks"]["at_least_one_feed_fetched_successfully"] is False
+        assert report["checks"]["at_least_one_feed_fetched_recently"] is False
         assert report["safety"].startswith("Read-only")
+    finally:
+        db.close()
+        engine.dispose()
+
+
+
+def test_old_feed_success_does_not_count_as_recent_pipeline_activity(monkeypatch):
+    import app.pipeline_diagnostic as diagnostic
+
+    monkeypatch.setattr(diagnostic, "provider_status", lambda: {"configured": True})
+    engine, db = make_session()
+    try:
+        now = datetime(2026, 12, 30, 12, tzinfo=timezone.utc)
+        db.add(Source(
+            name="Stale outlet", publisher="Stale Media", feed_url="https://stale.test/rss",
+            enabled=True, polling_interval_minutes=30,
+            last_success_at=datetime(2026, 12, 30, 8, tzinfo=timezone.utc),
+        ))
+        db.add(WorkerHeartbeat(
+            worker_name="rss-worker", last_seen_at=now, last_success_at=now, metrics={},
+        ))
+        db.commit()
+
+        report = build_pipeline_diagnostic(db, now=now)
+        assert report["feeds"]["successful_at_least_once"] == 1
+        assert report["feeds"]["successful_recently"] == 0
+        assert report["checks"]["at_least_one_feed_fetched_recently"] is False
+        assert "at_least_one_feed_fetched_recently" in report["blockers"]
     finally:
         db.close()
         engine.dispose()
