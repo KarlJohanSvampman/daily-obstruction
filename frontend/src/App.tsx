@@ -388,7 +388,7 @@ function ResearchWorkspace(){
   return <section className="content source-page research-page">
     <div className="heading"><div><div className="eyebrow">CONFLICT INTELLIGENCE <span>•</span> RESEARCH DESK</div><h1>Research & significance</h1><p>Build a sourced picture of each conflict before judging its public importance.</p></div><button className="primary-action" onClick={()=>selected&&void loadResearch(selected)}><RefreshCw size={14}/> Refresh research</button></div>
     {error&&<div className="source-error"><span>{error}</span><button onClick={()=>setError('')}><X size={14}/></button></div>}
-    <div className="research-select"><label>Tracked conflict<select value={selected||''} onChange={e=>setSelected(Number(e.target.value))}><option value="">Choose a conflict</option>{conflicts.map(c=><option key={c.id} value={c.id}>{c.title}</option>)}</select></label><span>Research notes, parties and assessments are stored against the selected conflict.</span></div>
+    <div className="research-select"><label>Tracked conflict<select value={selected||''} onChange={e=>setSelected(Number(e.target.value))}><option value="">Choose a conflict</option>{conflicts.map(c=><option key={c.id} value={c.id}>{c.title} · {storyCounts[c.id]||0} {(storyCounts[c.id]||0)===1?'story':'stories'}</option>)}</select></label><span>Research notes, parties and assessments are stored against the selected conflict.</span></div>
     {!selected?<div className="panel source-empty"><b>No tracked conflicts yet</b><span>Confirm a candidate group in Conflicts before beginning research.</span></div>:<>
       <div className="panel research-panel institutional-retrieval"><div className="panel-head"><div><h3>Retrieve official institutional evidence</h3><p>Fetch the configured public-institution pages for this conflict and preserve their content and provenance.</p></div><span className="period">UP TO 5 SOURCES</span></div><div className="institutional-retrieval-controls"><label>National edition<select value={retrievalProfileId} onChange={e=>setRetrievalProfileId(e.target.value?Number(e.target.value):'')}><option value="">Choose an edition</option>{editions.map(edition=><option key={edition.id} value={edition.id}>{edition.title} · {edition.country_code}</option>)}</select></label><button className="primary-action" disabled={!retrievalProfileId||retrievalBusy||!editions.length} onClick={()=>void retrieveOfficialSources()}><Globe2 size={14}/>{retrievalBusy?'Retrieving…':'Retrieve official sources'}</button></div>{!editions.length&&<p className="coverage-note">No enabled national editions are configured. Add an edition and institution URLs in Settings → National editions first.</p>}{retrievalReport&&<div className="institutional-retrieval-report"><b>Retrieval complete</b><span>{retrievalReport.retrieved} new · {retrievalReport.unchanged} unchanged · {retrievalReport.failed} failed</span>{retrievalReport.results?.map((item:any,i:number)=><p key={i}><strong>{item.institution}</strong> · {item.status}{item.reason?' — '+item.reason:''}</p>)}<small>{retrievalReport.note}</small></div>}<p className="coverage-note">Only configured URLs are requested. Redirects are not followed, and unchanged content is not duplicated. Retrieved pages are research material, not automatic proof of a claim.</p></div>
       <form className="panel research-panel" onSubmit={saveProfile}>
@@ -673,6 +673,7 @@ function StoryWorkspace({tab}:{tab:string}) {
   const [conflicts,setConflicts]=useState<TrackedConflict[]>([]);
   const [selectedConflict,setSelectedConflict]=useState<number|''>('');
   const [stories,setStories]=useState<StoryRecord[]>([]);
+  const [storyCounts,setStoryCounts]=useState<Record<number,number>>({});
   const [selectedStory,setSelectedStory]=useState<number|''>('');
   const [evidence,setEvidence]=useState<StoryEvidenceChoice[]>([]);
   const [revisions,setRevisions]=useState<StoryRevisionView[]>([]);
@@ -697,11 +698,16 @@ function StoryWorkspace({tab}:{tab:string}) {
   const loadConflicts=async()=>{
     setLoading(true);
     try {
-      const r=await fetch('/api/conflicts');
-      if(!r.ok)throw new Error('Could not load tracked conflicts');
-      const rows:TrackedConflict[]=await r.json();
+      const [conflictResponse,storyResponse]=await Promise.all([
+        fetch('/api/conflicts'),
+        fetch('/api/stories'),
+      ]);
+      if(!conflictResponse.ok||!storyResponse.ok)throw new Error('Could not load tracked conflicts and story drafts');
+      const [rows,allStories]=await Promise.all([conflictResponse.json(),storyResponse.json()]) as [TrackedConflict[],StoryRecord[]];
+      const counts=allStories.reduce((result,story)=>({...result,[story.conflict_id]:(result[story.conflict_id]||0)+1}),{} as Record<number,number>);
       setConflicts(rows);
-      if(rows.length)setSelectedConflict(old=>old&&rows.some(c=>c.id===old)?old:rows[0].id);
+      setStoryCounts(counts);
+      if(rows.length)setSelectedConflict(old=>old&&rows.some(c=>c.id===old)?old:(rows.find(c=>(counts[c.id]||0)>0)?.id??rows[0].id));
       else setSelectedConflict('');
       setError('');
     } catch(e) {setError(e instanceof Error?e.message:'Request failed');}
