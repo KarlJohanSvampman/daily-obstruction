@@ -6,6 +6,7 @@ Run inside the backend container with:
 This command does not fetch feeds, call the AI provider, enqueue jobs, or publish content.
 """
 import json
+from collections import defaultdict
 from datetime import datetime, timezone
 
 from sqlalchemy import func, select
@@ -16,6 +17,7 @@ from app.investigation import provider_status
 from app.models import (
     Conflict, ConflictArticle, Source, SourceArticle, Story, StorySource, WorkerHeartbeat,
 )
+from app.source_independence import independent_source_counts
 
 
 def build_pipeline_diagnostic(db: Session, now: datetime | None = None) -> dict:
@@ -32,9 +34,7 @@ def build_pipeline_diagnostic(db: Session, now: datetime | None = None) -> dict:
     enabled_feeds = db.scalar(
         select(func.count()).select_from(Source).where(Source.enabled.is_(True))
     ) or 0
-    feed_rows = db.scalars(
-        select(Source).where(Source.enabled.is_(True))
-    ).all()
+    feed_rows = db.scalars(select(Source).where(Source.enabled.is_(True))).all()
     successful_feeds = sum(1 for source in feed_rows if source.last_success_at is not None)
     recent_successful_feeds = 0
     for source in feed_rows:
@@ -53,43 +53,40 @@ def build_pipeline_diagnostic(db: Session, now: datetime | None = None) -> dict:
     ) or 0
     article_count = db.scalar(select(func.count()).select_from(SourceArticle)) or 0
 
-    multi_publisher_conflicts = db.scalar(
-        select(func.count()).select_from(
-            select(Conflict.id)
-            .join(ConflictArticle, ConflictArticle.conflict_id == Conflict.id)
-            .join(SourceArticle, SourceArticle.id == ConflictArticle.article_id)
-            .join(Source, Source.id == SourceArticle.source_id)
-            .where(Conflict.status.in_(["active", "review"]))
-            .group_by(Conflict.id)
-            .having(func.count(func.distinct(
-                func.coalesce(func.nullif(Source.publisher, ""), Source.name)
-            )) >= 2)
-            .subquery()
-        )
-    ) or 0
+    conflict_rows = db.execute(
+        select(Conflict.id, SourceArticle.canonical_url, Source.publisher, Source.name)
+        .join(ConflictArticle, ConflictArticle.conflict_id == Conflict.id)
+        .join(SourceArticle, SourceArticle.id == ConflictArticle.article_id)
+        .join(Source, Source.id == SourceArticle.source_id)
+        .where(Conflict.status.in_(["active", "review"]))
+    ).all()
+    conflict_sources = defaultdict(list)
+    for conflict_id, article_url, publisher, source_name in conflict_rows:
+        conflict_sources[conflict_id].append((article_url, publisher, source_name))
+    multi_publisher_conflicts = sum(
+        1 for rows in conflict_sources.values()
+        if min(independent_source_counts(rows)) >= 2
+    )
 
-    sourced_ai_drafts = db.scalar(
-        select(func.count()).select_from(
-            select(Story.id)
-            .join(Conflict, Conflict.id == Story.conflict_id)
-            .join(StorySource, StorySource.story_id == Story.id)
-            .join(SourceArticle, SourceArticle.id == StorySource.source_article_id)
-            .join(Source, Source.id == SourceArticle.source_id)
-            .where(
-                Story.author_name == "AI Editorial Engine",
-                Story.status == "draft",
-                Conflict.status.in_(["active", "review"]),
-            )
-            .group_by(Story.id)
-            .having(
-                func.count(func.distinct(SourceArticle.id)) >= 2,
-                func.count(func.distinct(
-                    func.coalesce(func.nullif(Source.publisher, ""), Source.name)
-                )) >= 2,
-            )
-            .subquery()
+    draft_rows = db.execute(
+        select(Story.id, SourceArticle.canonical_url, Source.publisher, Source.name)
+        .join(Conflict, Conflict.id == Story.conflict_id)
+        .join(StorySource, StorySource.story_id == Story.id)
+        .join(SourceArticle, SourceArticle.id == StorySource.source_article_id)
+        .join(Source, Source.id == SourceArticle.source_id)
+        .where(
+            Story.author_name == "AI Editorial Engine",
+            Story.status == "draft",
+            Conflict.status.in_(["active", "review"]),
         )
-    ) or 0
+    ).all()
+    draft_sources = defaultdict(list)
+    for story_id, article_url, publisher, source_name in draft_rows:
+        draft_sources[story_id].append((article_url, publisher, source_name))
+    sourced_ai_drafts = sum(
+        1 for rows in draft_sources.values()
+        if min(independent_source_counts(rows)) >= 2
+    )
 
     checks = {
         "ai_provider_configured": bool(provider_status()["configured"]),
@@ -121,6 +118,7 @@ def build_pipeline_diagnostic(db: Session, now: datetime | None = None) -> dict:
         "articles_collected": article_count,
         "multi_publisher_conflicts": multi_publisher_conflicts,
         "sourced_ai_drafts_for_active_conflicts_with_two_publishers": sourced_ai_drafts,
+        "source_independence_rule": "Requires at least two distinct normalized article URLs and two distinct publisher registrable domains; feed labels and duplicate RSS entries do not count as independent.",
         "safety": "Read-only diagnostic. It does not fetch, enqueue, call AI, edit drafts, or publish.",
     }
 
