@@ -810,7 +810,7 @@ function StoryWorkspace({tab}:{tab:string}) {
     {error&&<div className="source-error"><span>{error}</span><button onClick={()=>setError('')}><X size={14}/></button></div>}
     {notice&&<div className="story-notice"><Check size={14}/>{notice}<button onClick={()=>setNotice('')}><X size={13}/></button></div>}
     <div className="story-toolbar">
-      <label>Conflict<select value={selectedConflict} onChange={e=>setSelectedConflict(e.target.value?Number(e.target.value):'')}><option value="">Choose a tracked conflict</option>{conflicts.map(c=><option key={c.id} value={c.id}>{c.title}</option>)}</select></label>
+      <label>Conflict<select value={selectedConflict} onChange={e=>setSelectedConflict(e.target.value?Number(e.target.value):'')}><option value="">Choose a tracked conflict</option>{conflicts.map(c=><option key={c.id} value={c.id}>{c.title} · {storyCounts[c.id]||0} {(storyCounts[c.id]||0)===1?'story':'stories'}</option>)}</select></label>
       <label>Story<select value={selectedStory} onChange={e=>setSelectedStory(e.target.value?Number(e.target.value):'')}><option value="">Choose a story</option>{stories.map(s=><option key={s.id} value={s.id}>{s.headline} · {s.status.replace('_',' ')}</option>)}</select></label>
       {story&&<span className={'story-status '+story.status}>{story.status.replace('_',' ')}</span>}
     </div>
