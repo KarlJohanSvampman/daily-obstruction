@@ -36,7 +36,7 @@ def test_touch_worker_heartbeat_updates_liveness_without_rewriting_cycle_result(
             heartbeat = db.scalar(
                 select(WorkerHeartbeat).where(WorkerHeartbeat.worker_name == "rss-worker")
             )
-            assert heartbeat.last_seen_at > prior_seen
+            assert heartbeat.last_seen_at.replace(tzinfo=timezone.utc) > prior_seen
             assert heartbeat.last_success_at == prior_success
             assert heartbeat.last_error == "previous cycle error"
             assert heartbeat.metrics == {"article_drafts_created": 2}
