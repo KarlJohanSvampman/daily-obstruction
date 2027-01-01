@@ -673,6 +673,7 @@ function StoryWorkspace({tab}:{tab:string}) {
   const [conflicts,setConflicts]=useState<TrackedConflict[]>([]);
   const [selectedConflict,setSelectedConflict]=useState<number|''>('');
   const [stories,setStories]=useState<StoryRecord[]>([]);
+  const [storyCounts,setStoryCounts]=useState<Record<number,number>>({});
   const [selectedStory,setSelectedStory]=useState<number|''>('');
   const [evidence,setEvidence]=useState<StoryEvidenceChoice[]>([]);
   const [revisions,setRevisions]=useState<StoryRevisionView[]>([]);
@@ -697,11 +698,16 @@ function StoryWorkspace({tab}:{tab:string}) {
   const loadConflicts=async()=>{
     setLoading(true);
     try {
-      const r=await fetch('/api/conflicts');
-      if(!r.ok)throw new Error('Could not load tracked conflicts');
-      const rows:TrackedConflict[]=await r.json();
+      const [conflictResponse,storyResponse]=await Promise.all([
+        fetch('/api/conflicts'),
+        fetch('/api/stories'),
+      ]);
+      if(!conflictResponse.ok||!storyResponse.ok)throw new Error('Could not load tracked conflicts and story drafts');
+      const [rows,allStories]=await Promise.all([conflictResponse.json(),storyResponse.json()]) as [TrackedConflict[],StoryRecord[]];
+      const counts=allStories.reduce((result,story)=>({...result,[story.conflict_id]:(result[story.conflict_id]||0)+1}),{} as Record<number,number>);
       setConflicts(rows);
-      if(rows.length)setSelectedConflict(old=>old&&rows.some(c=>c.id===old)?old:rows[0].id);
+      setStoryCounts(counts);
+      if(rows.length)setSelectedConflict(old=>old&&rows.some(c=>c.id===old)?old:(rows.find(c=>(counts[c.id]||0)>0)?.id??rows[0].id));
       else setSelectedConflict('');
       setError('');
     } catch(e) {setError(e instanceof Error?e.message:'Request failed');}
@@ -804,7 +810,7 @@ function StoryWorkspace({tab}:{tab:string}) {
     {error&&<div className="source-error"><span>{error}</span><button onClick={()=>setError('')}><X size={14}/></button></div>}
     {notice&&<div className="story-notice"><Check size={14}/>{notice}<button onClick={()=>setNotice('')}><X size={13}/></button></div>}
     <div className="story-toolbar">
-      <label>Conflict<select value={selectedConflict} onChange={e=>setSelectedConflict(e.target.value?Number(e.target.value):'')}><option value="">Choose a tracked conflict</option>{conflicts.map(c=><option key={c.id} value={c.id}>{c.title}</option>)}</select></label>
+      <label>Conflict<select value={selectedConflict} onChange={e=>setSelectedConflict(e.target.value?Number(e.target.value):'')}><option value="">Choose a tracked conflict</option>{conflicts.map(c=><option key={c.id} value={c.id}>{c.title} · {storyCounts[c.id]||0} {(storyCounts[c.id]||0)===1?'story':'stories'}</option>)}</select></label>
       <label>Story<select value={selectedStory} onChange={e=>setSelectedStory(e.target.value?Number(e.target.value):'')}><option value="">Choose a story</option>{stories.map(s=><option key={s.id} value={s.id}>{s.headline} · {s.status.replace('_',' ')}</option>)}</select></label>
       {story&&<span className={'story-status '+story.status}>{story.status.replace('_',' ')}</span>}
     </div>

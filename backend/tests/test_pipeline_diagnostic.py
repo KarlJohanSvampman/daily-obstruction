@@ -118,3 +118,41 @@ def test_old_feed_success_does_not_count_as_recent_pipeline_activity(monkeypatch
     finally:
         db.close()
         engine.dispose()
+
+
+
+def test_source_independence_rejects_duplicate_article_and_feed_category_labels():
+    from app.source_independence import independent_source_counts
+
+    rows = [
+        ("https://www.nytimes.com/2026/12/17/science/chimp-pacemaker.html?utm_source=rss", "The New York Times: Science", "NYT Science"),
+        ("https://nytimes.com/2026/12/17/science/chimp-pacemaker.html#comments", "The New York Times: World", "NYT World"),
+    ]
+    assert independent_source_counts(rows) == (1, 1)
+
+
+def test_source_independence_uses_publisher_domain_not_feed_category():
+    from app.source_independence import independent_source_counts
+
+    rows = [
+        ("https://www.nytimes.com/politics/story-a", "The New York Times: Politics", "NYT Politics"),
+        ("https://www.nytimes.com/world/story-b", "The New York Times: World", "NYT World"),
+    ]
+    assert independent_source_counts(rows) == (2, 1)
+
+
+def test_source_independence_accepts_distinct_publishers_and_articles():
+    from app.source_independence import independent_source_counts
+
+    rows = [
+        ("https://www.bbc.co.uk/news/story-a?utm_campaign=rss", "BBC News: UK", "BBC UK"),
+        ("https://www.theguardian.com/world/story-b", "The Guardian", "Guardian"),
+    ]
+    assert independent_source_counts(rows) == (2, 2)
+
+
+def test_source_independence_normalizes_tracking_and_default_ports():
+    from app.source_independence import normalized_article_url
+
+    assert normalized_article_url("https://www.example.com/story/?utm_source=rss&ref=home#top") == "https://example.com/story?ref=home"
+    assert normalized_article_url("https://example.com:443/story") == "https://example.com/story"
