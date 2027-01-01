@@ -1,4 +1,5 @@
 import logging
+import threading
 import time
 from datetime import date, datetime, timedelta, timezone
 from time import perf_counter
@@ -143,6 +144,21 @@ def refresh_due_institutional_sources(limit: int | None = None) -> int:
         return attempted
 
 
+def touch_worker_heartbeat() -> None:
+    """Refresh process liveness without overwriting the last completed cycle outcome."""
+    with SessionLocal() as db:
+        heartbeat = db.scalar(
+            select(WorkerHeartbeat).where(WorkerHeartbeat.worker_name == "rss-worker")
+        )
+        now = datetime.now(timezone.utc)
+        if heartbeat is None:
+            heartbeat = WorkerHeartbeat(worker_name="rss-worker", last_seen_at=now)
+            db.add(heartbeat)
+        else:
+            heartbeat.last_seen_at = now
+        db.commit()
+
+
 def record_worker_heartbeat(
     *,
     last_success: bool,
@@ -175,6 +191,16 @@ def run_once() -> dict:
     started = perf_counter()
     cycle_started_at = datetime.now(timezone.utc)
     metrics = {"sources_polled": 0, "article_updates_detected": 0, "change_investigations_queued": 0, "change_development_events_checked": 0, "change_developments_proposed": 0, "provisional_conflicts_discovered": 0, "developments_proposed": 0, "media_attention_snapshots_refreshed": 0, "editions_generated": 0, "investigations_processed": 0, "article_drafts_created": 0, "article_drafts_updated": 0, "article_drafts_not_updated": 0, "institutional_sources_refreshed": 0}
+    heartbeat_stop = threading.Event()
+    touch_worker_heartbeat()
+    def keep_alive() -> None:
+        while not heartbeat_stop.wait(30):
+            try:
+                touch_worker_heartbeat()
+            except Exception:
+                logger.exception("Could not refresh worker liveness heartbeat")
+    heartbeat_thread = threading.Thread(target=keep_alive, name="worker-heartbeat", daemon=True)
+    heartbeat_thread.start()
     try:
         metrics["sources_polled"] = poll_due_sources()
         with SessionLocal() as db:
@@ -226,6 +252,9 @@ def run_once() -> dict:
             metrics=metrics,
             error=f"{type(exc).__name__}: {exc}",
         )
+    finally:
+        heartbeat_stop.set()
+        heartbeat_thread.join(timeout=2)
     return metrics
 
 

@@ -59,6 +59,9 @@ def test_diagnostic_requires_a_traceable_ai_draft_linked_to_two_publishers(monke
         assert report["blockers"] == []
 
         second.publisher = "First Media"
+        # Publisher identity is derived from the article's registrable domain,
+        # so model the same publisher with a second URL on the first domain.
+        article_two.canonical_url = "https://first.test/another-story"
         db.commit()
         report = build_pipeline_diagnostic(db, now=now)
         assert report["status"] == "not_yet_verified"
